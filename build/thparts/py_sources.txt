@@ -1,0 +1,77 @@
+    # ---- citation source metadata ------------------------------------------
+    #
+    # The answer card cites with "[1]" / "[1, 5]" and used to render those
+    # literally, because that was all the client had: it received a bare list of
+    # urls and nothing else. The badge shows a domain, so the domain has to come
+    # from somewhere -- and it must not come from the model's prose, which echoes
+    # a domain into the context and can paraphrase it. These records are built
+    # from the same clean_results slice, in the same order, that produces
+    # raw_urls, so index i of `sources` describes index i of `urls`.
+
+    #: Menu snippet length. Long enough to judge a source, short enough that the
+    #: two-line clamp rarely has to cut mid-sentence.
+    CITATION_SNIPPET_CHARS = 220
+
+    def _favicon_proxy_url(self, authority):
+        """Signed /favicon_proxy URL for a host, or '' when favicons are off.
+
+        Deliberately NOT searx.favicons.favicon_url(): that helper returns a
+        base64 data URL whenever the icon is already in SearXNG's cache, and an
+        answer can cite twenty sources whose blobs are cached up to 40 KB each,
+        which would add hundreds of kilobytes to every search page. The proxy
+        route is one request per host, cached by the browser and by SearXNG.
+
+        The signature is required -- the route rejects a tampered ``h`` with
+        400 -- so it has to be minted here rather than assembled client-side.
+
+        Returns '' when the visitor's favicon_resolver preference is empty or
+        unknown, which is exactly how SearXNG decides not to show favicons at
+        all; the pill then falls back to a letter avatar.
+        """
+        if not authority:
+            return ''
+        try:
+            from searx.favicons import proxy as fav_proxy
+            from searx.webutils import new_hmac
+            import urllib.parse
+            from flask import url_for
+
+            cfg = getattr(fav_proxy, 'CFG', None)
+            if cfg is None:
+                return ''
+            resolver = ''
+            if request is not None and getattr(request, 'preferences', None) is not None:
+                resolver = request.preferences.get_value('favicon_resolver') or ''
+            if not resolver or resolver not in cfg.resolver_map:
+                return ''
+            sig = new_hmac(cfg.secret_key, authority.encode())
+            query = urllib.parse.urlencode({'authority': authority, 'h': sig})
+            return f"{url_for('favicon_proxy')}?{query}"
+        except Exception as exc:  # noqa: BLE001 - metadata is an enhancement
+            self.log.debug('%s: favicon url for %s failed: %s', PLUGIN_NAME, authority, exc)
+            return ''
+
+    def _citation_sources(self, results):
+        """Per-source display metadata, index-parallel with the citation urls.
+
+        Keys are short because this is serialised into every search page:
+        u=url, t=title, s=snippet, f=favicon proxy url.
+        """
+        sources = []
+        for r in results:
+            url = r.get('url', '') or ''
+            title = str(r.get('title', '') or '').replace('\n', ' ').strip()
+            content = str(r.get('content', '') or '').replace('\n', ' ').strip()
+            try:
+                authority = urlparse(url).netloc
+            except ValueError:
+                authority = ''
+            sources.append({
+                'u': url,
+                't': title[:120],
+                's': content[:self.CITATION_SNIPPET_CHARS],
+                'f': self._favicon_proxy_url(authority.replace('www.', '')),
+            })
+        return sources
+
+

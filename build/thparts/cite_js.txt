@@ -1,0 +1,464 @@
+                        /* ============================================================================
+                        CITATION PILL
+
+                        The model cites with "[1]" / "[1, 5]" / "[1][2]". Rendered literally
+                        that reads as debug output, so a run of adjacent markers collapses into
+                        one badge showing the leading source's domain, with "+N" when more
+                        sources share the badge and a menu of the full list on hover.
+
+                        Three concerns are kept apart so each rule is stated once: grouping
+                        adjacent markers, resolving an index to a source, building the nodes.
+
+                        Invariants kept from the previous renderer:
+                          * every node is createElement/textContent and the only tags ever
+                            created are the ones named below. No innerHTML: SearXNG serves
+                            this page with no CSP header, so this code is the XSS boundary
+                            rather than a defence in depth, and model output plus injected
+                            search snippets must stay inert text by construction.
+                          * an index out of range, or one whose url is empty, degrades to the
+                            literal "[3]" the reader would otherwise have seen -- never to a
+                            broken badge, and never to nothing. Dropping a citation silently
+                            would misrepresent what the model claimed.
+                          * hrefs pass SAFE_HREF, so a "javascript:" target stays text.
+                          * the streamed text the model is shown is untouched: the conversation
+                            history accumulates streamBuffer, not the DOM, so citations still
+                            round-trip to the model as "[1]" on follow-ups.
+                        ============================================================================ */
+
+                        const CITE_MARKER_RX = /\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/g;
+
+                        /* Netloc, normalised for display. Taken from the url the citation
+                           resolves to, never from the model's prose: the model echoes a
+                           domain into the context and can paraphrase it, so the badge has to
+                           agree with where the link actually goes. */
+                        function citeDomain(url) {
+                            if (!url || typeof url !== 'string') return '';
+                            const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/i.exec(url);
+                            const host = m ? m[1] : url;
+                            return host.replace(/:[0-9]+$/, '').replace(/^www\./i, '').toLowerCase();
+                        }
+
+                        /* Index-parallel with `urls`, but allowed to be shorter or to hold
+                           gaps: an answer replayed from the server-side cache carries prose
+                           but no sources, because the cache deliberately stores no
+                           caller-supplied URLs (the write endpoint is reachable by anyone
+                           holding a tk, so persisting them would let that caller poison what
+                           [3] points at for every later reader). A missing entry means
+                           "render the bare marker". */
+                        function citeSourceAt(i) {
+                            const list = (typeof sources !== 'undefined' && Array.isArray(sources)) ? sources : null;
+                            if (!list) return null;
+                            const s = list[i];
+                            return (s && typeof s === 'object') ? s : null;
+                        }
+
+                        function citeTextEl(cls, text) {
+                            const s = document.createElement('span');
+                            s.className = cls;
+                            s.textContent = text;
+                            return s;
+                        }
+
+                        function citeLiteral(n) {
+                            const s = document.createElement('span');
+                            s.className = 'sxng-chunk';
+                            s.textContent = '[' + n + ']';
+                            return s;
+                        }
+
+                        /* Favicons arrive as signed /favicon_proxy URLs minted server-side.
+                           Accepted only if the string is exactly that route: a data: url would
+                           mean a base64 blob per source inlined into every search page
+                           (favicon blobs are cached up to 40 KB each and an answer can cite
+                           twenty sources), and an absolute third-party URL would send the
+                           reader to a resolver directly. The value is built by our own
+                           server, so this checks for a regression rather than parsing
+                           untrusted input. */
+                        function citeFaviconEl(src, domain) {
+                            const box = document.createElement('span');
+                            box.className = 'sxng-cite-fav';
+                            box.setAttribute('aria-hidden', 'true');
+                            const initial = (domain || '?').charAt(0).toUpperCase();
+                            /* script_root lives in the surrounding IIFE. Read it through
+                               typeof so the renderer degrades to the letter avatar instead
+                               of throwing if this helper is ever evaluated outside that
+                               scope -- the unit tests do exactly that, and a template
+                               regression must not take the whole answer down with it. */
+                            const root = (typeof script_root !== 'undefined' && script_root) ? script_root : '';
+                            const expect = root + '/favicon_proxy?';
+                            if (typeof src === 'string' && src.indexOf(expect) === 0) {
+                                const img = document.createElement('img');
+                                img.src = src;
+                                img.alt = '';
+                                img.loading = 'lazy';
+                                /* A resolver with no icon for this host must fall back to the
+                                   letter, not leave a torn-image glyph in the menu. */
+                                img.onerror = function () {
+                                    box.textContent = '';
+                                    box.appendChild(citeTextEl('sxng-cite-fav-initial', initial));
+                                };
+                                box.appendChild(img);
+                            } else {
+                                box.appendChild(citeTextEl('sxng-cite-fav-initial', initial));
+                            }
+                            return box;
+                        }
+
+                        function citeItemEl(src, url, domain) {
+                            /* The row IS the link: middle-click, cmd-click and copy-link all
+                               work without a click handler of ours. */
+                            const a = document.createElement('a');
+                            a.className = 'sxng-cite-item';
+                            a.href = url;
+                            a.target = '_blank';
+                            a.rel = 'noopener noreferrer';
+                            a.appendChild(citeFaviconEl(src && src.f, domain));
+
+                            const text = document.createElement('span');
+                            text.className = 'sxng-cite-text';
+                            /* Title when we have one -- "Wikipedia" reads better than the
+                               hostname -- with the domain as the always-available fallback. */
+                            const title = (src && typeof src.t === 'string' && src.t.trim()) ? src.t.trim() : domain;
+                            text.appendChild(citeTextEl('sxng-cite-domain', title));
+                            const snip = (src && typeof src.s === 'string') ? src.s.trim() : '';
+                            /* Two-line clamp is CSS; the full text stays in the DOM so a
+                               reader who selects it gets the whole snippet. */
+                            if (snip) text.appendChild(citeTextEl('sxng-cite-snip', snip));
+                            a.appendChild(text);
+                            return a;
+                        }
+
+                        /* Group adjacent markers before resolving anything: "sentence [1][2]
+                           [3]" is two badges, because [1][2] touch and [3] is separated by a
+                           space the reader also sees. Adjacency is measured on the raw text,
+                           and a comma inside one marker is already one marker, so grouping
+                           only ever has to consider whitespace. */
+                        function citeGroups(text) {
+                            const groups = [];
+                            for (const m of text.matchAll(CITE_MARKER_RX)) {
+                                const nums = m[1].split(/\s*,\s*/).map((n) => parseInt(n, 10));
+                                const prev = groups.length ? groups[groups.length - 1] : null;
+                                if (prev && /^\s*$/.test(text.slice(prev.end, m.index))) {
+                                    prev.nums = prev.nums.concat(nums);
+                                    prev.end = m.index + m[0].length;
+                                    continue;
+                                }
+                                groups.push({ start: m.index, end: m.index + m[0].length, nums: nums });
+                            }
+                            return groups;
+                        }
+
+                        function renderCitations(text, urls) {
+                            const fragment = document.createDocumentFragment();
+                            const groups = text ? citeGroups(text) : [];
+                            if (!groups.length) {
+                                if (text) {
+                                    const s = document.createElement('span');
+                                    s.className = 'sxng-chunk';
+                                    s.textContent = text;
+                                    fragment.appendChild(s);
+                                }
+                                return fragment;
+                            }
+
+                            let lastIdx = 0;
+                            for (const g of groups) {
+                                if (g.start > lastIdx) {
+                                    const s = document.createElement('span');
+                                    s.className = 'sxng-chunk';
+                                    s.textContent = text.substring(lastIdx, g.start);
+                                    fragment.appendChild(s);
+                                }
+                                appendCitationPill(fragment, g.nums, urls,
+                                                       text.substring(g.start, g.end));
+                                lastIdx = g.end;
+                            }
+                            if (lastIdx < text.length) {
+                                const s = document.createElement('span');
+                                s.className = 'sxng-chunk';
+                                // Preserve whitespace by not trimming
+                                s.textContent = text.substring(lastIdx);
+                                fragment.appendChild(s);
+                            }
+                            return fragment;
+                        }
+
+                        function appendCitationPill(fragment, nums, urls, raw) {
+                            /* Collapse duplicates: "[1, 1]" and "[1][1]" name one source, and
+                               the "+N" counter must not promise a source the reader then sees
+                               twice. Insertion order is kept so the first cited source leads
+                               both the label and the menu. */
+                            const seen = Object.create(null);
+                            const picked = [];
+                            const literal = [];
+                            for (const n of nums) {
+                                if (!Number.isInteger(n) || n < 1 || n > urls.length) { literal.push(n); continue; }
+                                const cand = urls[n - 1];
+                                if (!cand) { literal.push(n); continue; }
+                                /* A url that is not an ordinary web link never becomes an
+                                   href: the marker stays literal so the reader still sees
+                                   the claim the model made. The links here come from engine
+                                   results rather than from the model, so this should never
+                                   fire -- which is exactly why it is cheap to keep. */
+                                if (!SAFE_HREF.test(cand)) { literal.push(n); continue; }
+                                if (seen[n]) continue;
+                                seen[n] = true;
+                                picked.push({ n: n, url: urls[n - 1], src: citeSourceAt(n - 1) });
+                            }
+
+                            /* Nothing resolvable: reproduce the old literal markers exactly.
+                               This is also the shape of a cached answer that arrived without
+                               its source list. */
+                            if (!picked.length) {
+                                for (const n of literal) fragment.appendChild(citeLiteral(String(n)));
+                                return;
+                            }
+
+                            const wrap = document.createElement('span');
+                            /* The resolved indices belong in the class name, not only in
+                               JS state, because the streaming reconcile compares nodes by
+                               nodeSig ("tagName|className|href"). A pill that grew from
+                               "[1]" to "[1][2]" between two chunks would otherwise keep its
+                               old node -- and with it a stale hover menu -- while its
+                               children were quietly reconciled to the new shape. */
+                            wrap.className = 'sxng-cite sxng-cite-' + picked.map((p) => p.n).join('-');
+
+                            const btn = document.createElement('button');
+                            btn.type = 'button';
+                            btn.className = 'sxng-cite-btn';
+                            btn.appendChild(citeTextEl('sxng-cite-glyph', ''));
+
+                            /* The label is the leading source's domain and "+N" counts the
+                               EXTRA SOURCES. Not distinct domains: "[1, 2]" citing two
+                               articles on the same site is still two sources the reader has
+                               to open, and hiding the count because the host repeats would
+                               understate what the badge opens onto. */
+                            let labelDomain = '';
+                            for (const p of picked) {
+                                labelDomain = citeDomain(p.url);
+                                if (labelDomain) break;
+                            }
+                            btn.appendChild(citeTextEl('sxng-cite-label', labelDomain || 'sources'));
+                            const extra = picked.length - 1;
+                            if (extra > 0) btn.appendChild(citeTextEl('sxng-cite-more', '+' + extra));
+
+                            const names = picked.map((p) => citeDomain(p.url)).join(', ');
+                            btn.setAttribute('aria-label',
+                                picked.length === 1 ? ('Source: ' + names) : (picked.length + ' sources: ' + names));
+                            btn.setAttribute('aria-haspopup', 'menu');
+                            wrap.appendChild(btn);
+
+                            /* What the overlay needs, hung off the badge rather than kept in
+                               a registry: the streaming reconcile destroys and recreates
+                               these nodes on every pass, so any side table keyed by node
+                               would leak, and the binding below delegates from the container
+                               and must be able to recover the payload from the node it was
+                               handed. */
+                            wrap.__sxng_cite = { picked: picked, literal: literal };
+                            /* The literal markers the model actually wrote, kept verbatim so
+                               "Copy answer" pastes what the model was sent rather than the
+                               chrome we drew on top of it. */
+                            wrap.__sxng_cite_text = raw || picked.map((p) => '[' + p.n + ']').join('');
+                            fragment.appendChild(wrap);
+                        }
+
+                        /* --------------------------------------------------------------------
+                           THE MENU IS A BODY-LEVEL OVERLAY, not a child of the pill.
+
+                           The answer box is #sxng-answer-wrap.sxng-collapsed { max-height:
+                           14rem; overflow: hidden } while collapsed, so a menu inside the
+                           pill would be clipped the moment the answer ran past 14rem -- the
+                           common case, and precisely when a menu is most needed. A single
+                           fixed-position overlay escapes every clipping and transformed
+                           ancestor, and one shared node is cheaper than one per badge.
+                           -------------------------------------------------------------------- */
+                        const CITE_MENU_HIDE_MS = 160;
+                        let citeOverlay = null;
+                        let citeOwner = null;
+                        let citeHideTimer = 0;
+
+                        function citeOverlayEl() {
+                            if (citeOverlay && citeOverlay.isConnected) return citeOverlay;
+                            const el = document.createElement('div');
+                            el.className = 'sxng-cite-menu';
+                            el.setAttribute('role', 'menu');
+                            document.body.appendChild(el);
+                            citeOverlay = el;
+                            /* Hover intent: leaving the badge or the menu starts a short
+                               timer, and entering the other cancels it. Without this, the
+                               diagonal path from badge to menu crosses dead space and the
+                               menu vanishes before the pointer arrives. */
+                            el.addEventListener('mouseenter', () => citeKeepOpen());
+                            el.addEventListener('mouseleave', () => citeScheduleHide());
+                            return el;
+                        }
+
+                        function citeBuild(picked, literal) {
+                            const el = citeOverlayEl();
+                            el.textContent = '';
+                            for (const p of picked) {
+                                el.appendChild(citeItemEl(p.src, p.url, citeDomain(p.url)));
+                            }
+                            /* Keep unresolvable indices visible rather than dropping them: a
+                               silently vanishing "[7]" would leave the reader wondering
+                               whether the model invented it. */
+                            if (literal.length) {
+                                el.appendChild(citeTextEl('sxng-cite-state',
+                                    literal.map((n) => '[' + n + ']').join(' ') + ' has no matching source'));
+                            }
+                            return el;
+                        }
+
+                        function citePosition(el, anchor) {
+                            /* Reset first: a stale inline offset from the last badge would
+                               compound with this one's geometry. */
+                            el.style.left = '';
+                            el.style.top = '';
+                            const box = anchor.getBoundingClientRect();
+                            const gap = 6;
+                            const w = el.offsetWidth || 1;
+                            const h = el.offsetHeight || 1;
+                            const margin = 8;
+
+                            /* Prefer below; flip above only when below does not fit and above
+                               does. If neither fits, below wins with a scrollable menu, since
+                               anchoring to the badge the reader is looking at matters more
+                               than the last row. */
+                            const below = box.bottom + gap;
+                            const above = box.top - gap - h;
+                            const top = (below + h > window.innerHeight - margin && above > margin)
+                                ? above : below;
+
+                            /* Keep it on screen horizontally: the answer column can be narrow
+                               and the badge can sit near the right edge. */
+                            let left = box.left;
+                            if (left + w > window.innerWidth - margin) left = Math.max(margin, window.innerWidth - margin - w);
+                            el.style.top = Math.round(Math.max(margin, Math.min(top, window.innerHeight - margin - h))) + 'px';
+                            el.style.left = Math.round(left) + 'px';
+                        }
+
+                        function citeShow(anchor) {
+                            const data = anchor.__sxng_cite;
+                            if (!data || !data.picked.length) return;
+                            citeKeepOpen();
+                            const el = citeBuild(data.picked, data.literal);
+                            el.classList.add('sxng-cite-menu-open');
+                            citePosition(el, anchor);
+                            citeOwner = anchor;
+                        }
+
+                        function citeHideNow() {
+                            citeKeepOpen();
+                            if (!citeOverlay) return;
+                            citeOverlay.classList.remove('sxng-cite-menu-open');
+                            citeOwner = null;
+                        }
+
+                        function citeKeepOpen() {
+                            if (citeHideTimer) { clearTimeout(citeHideTimer); citeHideTimer = 0; }
+                        }
+
+                        function citeScheduleHide() {
+                            citeKeepOpen();
+                            citeHideTimer = setTimeout(citeHideNow, CITE_MENU_HIDE_MS);
+                        }
+
+                        /* Delegated from the answer container: badges are created and
+                           destroyed by the streaming reconcile, so per-node listeners would
+                           leak and would miss nodes added after this ran. */
+                        function citeFromTarget(target) {
+                            if (!target || !target.closest) return null;
+                            return target.closest('.sxng-cite');
+                        }
+
+                        /* pointerover/pointerout rather than enter/leave: those are the
+                           bubbling pair, and the listeners are delegated from the answer
+                           container because the streaming reconcile replaces badges under
+                           us. enter/leave would only ever fire on the container itself. */
+                        function citeOnPointerOver(evt) {
+                            const pill = citeFromTarget(evt.target);
+                            if (!pill || pill === citeOwner) return;
+                            citeShow(pill);
+                        }
+
+                        function citeOnPointerOut(evt) {
+                            const pill = citeFromTarget(evt.target);
+                            if (!pill || pill !== citeOwner) return;
+                            /* Still inside the same badge (button to label) or moving into
+                               the menu itself: not a leave. */
+                            const to = evt.relatedTarget;
+                            if (to && (pill.contains(to) || (citeOverlay && citeOverlay.contains(to)))) return;
+                            citeScheduleHide();
+                        }
+
+                        /* Touch has no hover, and keyboard users cannot hover at all: tap and
+                           focus open the same menu, and Escape or a tap elsewhere closes it. */
+                        function citeOnActivate(evt) {
+                            const pill = citeFromTarget(evt.target);
+                            if (!pill) return;
+                            if (citeOwner === pill) { citeHideNow(); return; }
+                            citeShow(pill);
+                        }
+
+                        /* Set while we move focus ourselves. Returning focus to the badge
+                           after closing fires focusin, which would immediately reopen the
+                           menu -- so Escape appeared to do nothing at all. */
+                        let citeSuppressFocus = false;
+
+                        function citeOnFocusIn(evt) {
+                            if (citeSuppressFocus) return;
+                            const pill = citeFromTarget(evt.target);
+                            if (pill) citeShow(pill);
+                        }
+
+                        function citeOnKeynav(evt) {
+                            /* Tab out of the badge closes it, unless focus has travelled into
+                               the menu -- which is the whole point of it being focusable. */
+                            if (evt.key !== 'Tab' || !citeOwner) return;
+                            const to = evt.relatedTarget;
+                            if (to && citeOverlay && citeOverlay.contains(to)) return;
+                            citeHideNow();
+                        }
+
+                        function citeOnDismiss(evt) {
+                            if (evt.key === 'Escape') {
+                                const was = citeOwner;
+                                /* Only restore focus when closing would otherwise throw it
+                                   away -- i.e. the reader had tabbed into the menu. A menu
+                                   opened by hover or tap leaves focus where it was, and
+                                   moving it there unbidden is both surprising and the
+                                   reason the menu snapped straight back open. */
+                                const inMenu = citeOverlay && document.activeElement
+                                    && citeOverlay.contains(document.activeElement);
+                                citeHideNow();
+                                if (inMenu && was) {
+                                    const b = was.querySelector('.sxng-cite-btn');
+                                    if (b) {
+                                        citeSuppressFocus = true;
+                                        b.focus();
+                                        citeSuppressFocus = false;
+                                    }
+                                }
+                                return;
+                            }
+                            if (citeOverlay && evt.target && citeOverlay.contains(evt.target)) return;
+                            if (citeFromTarget(evt.target)) return;
+                            citeHideNow();
+                        }
+
+                        let citeDismissBound = false;
+
+                        function citeBindDismiss() {
+                            /* Must not depend on the overlay existing: it is created on the
+                               first hover, long after this runs, so guarding on it left
+                               Escape and click-outside permanently unbound. */
+                            if (citeDismissBound) return;
+                            citeDismissBound = true;
+                            document.addEventListener('keydown', citeOnDismiss, true);
+                            document.addEventListener('pointerdown', citeOnDismiss, true);
+                            /* Scroll and resize move the badge but not the fixed overlay, so
+                               the menu would drift away from its anchor; closing is cheaper
+                               and less surprising than repositioning under the pointer. */
+                            window.addEventListener('scroll', citeHideNow, true);
+                            window.addEventListener('resize', citeHideNow, true);
+                        }

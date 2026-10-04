@@ -1,0 +1,22 @@
+{
+  "name": "super-ai-overview-searxng",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI Overview answer card plugin for SearXNG: streamed answers, markdown renderer, citation pills, server-side answer cache, and a reasoning disclosure region.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "verify": "node tools/build.mjs --verify",
+    "test": "node tests/run-all.mjs",
+    "test:py": "python3 tests/python/cachetest.py && python3 tests/python/flagtest.py"
+  },
+  "devDependencies": {
+    "jsdom": "^30.1.1",
+    "markdown-it": "^15.0.2",
+    "marked": "^18.0.14",
+    "puppeteer": "^25.12.0"
+  }
+}

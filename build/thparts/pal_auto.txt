@@ -1,0 +1,15 @@
+                                --sxng-user-bg: #2f3a52;
+                                --sxng-user-fg: #dfe4f2;
+                                /* Reasoning disclosure, Google dark: a surface barely
+                                   lifted off the page, label kept low-contrast so the
+                                   answer body stays the loudest thing on screen. */
+                                --sxng-thought-bg: #2a2c33;
+                                --sxng-thought-border: #3d4048;
+                                --sxng-thought-font: #b9bcc6;
+                                --sxng-thought-label: #9ea0aa;
+                                --sxng-thought-meta: #7d8089;
+                                --sxng-thought-divider: #3d4048;
+                                --sxng-thought-summary-hover: rgba(255, 255, 255, 0.055);
+                                --sxng-thought-shimmer: #e8e8e8;
+                                --sxng-thought-accent: #7aacff;
+                            }}

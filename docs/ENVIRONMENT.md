@@ -1,0 +1,182 @@
+# Environment reference
+
+Every variable the plugin reads, with defaults taken from `_load_config()`.
+Values are strings; booleans accept `true`, `1`, `yes`, `on` (case-insensitive).
+Anything unparseable falls back to the documented default with a warning rather
+than failing to start -- an answer box that disappears over a typo is a worse
+outcome than one that runs on defaults.
+
+## Required
+
+There is no strictly required variable: without `LLM_KEY` the plugin declines to
+answer (except for the local providers, which assume no key). In practice you set
+`LLM_PROVIDER` + `LLM_URL` + `LLM_MODEL` + `LLM_KEY`.
+
+## Connection
+
+### `LLM_PROVIDER`
+Default `openai`. Selects a preset URL and model; an unrecognised value logs a
+warning and falls back to `openai`.
+
+| Preset | URL | Default model |
+| --- | --- | --- |
+| `openai` | `https://api.openai.com/v1/chat/completions` | `gpt-4o-mini` |
+| `openrouter` | `https://openrouter.ai/api/v1/chat/completions` | `google/gemma-3-27b-it:free` |
+| `ollama` | `http://localhost:11434/v1/chat/completions` | `llama3.2` |
+| `localai` | `http://localhost:8080/v1/chat/completions` | `gpt-4` |
+| `lmstudio` | `http://localhost:1234/v1/chat/completions` | `local-model` |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent` | `gemma-3-27b-it` |
+| `azure` | (none -- set `LLM_URL`) | `azure-deployment` |
+| `huggingface` | `https://api-inference.huggingface.co/models/{model}/v1/chat/completions` | `meta-llama/Meta-Llama-3-8B-Instruct` |
+
+`{model}` in a preset URL is substituted with `LLM_MODEL`.
+
+### `LLM_URL`
+Default: the preset's URL. Set it explicitly whenever you front the model with a
+gateway or router -- a gateway URL plus `LLM_MODEL=default` is the usual
+self-hosted shape.
+
+### `LLM_MODEL`
+Default: the preset's model.
+
+### `LLM_KEY`
+Default `""`. Sent as `Authorization: Bearer <key>`, except `azure`, which uses an
+`api-key` header. For `ollama`, `localai` and `lmstudio` an empty key is normal
+and is filled with a placeholder.
+
+## Generation
+
+### `LLM_MAX_RESPONSE_TOKENS`
+Default `500`, floored at 1. **This caps one generated response** -- it becomes
+the upstream `max_tokens` field. It is *not* a context window, and the name is
+deliberate: reading it as "context" leads people to set it far too low and
+silently truncate answers.
+
+Non-numeric input logs a warning and uses 500.
+
+### `LLM_REASONING_MAX_TOKENS`
+Default `0`, floored at 0. Added to `LLM_MAX_RESPONSE_TOKENS` at the request site,
+so reasoning gets its own budget instead of eating the answer's. See the
+interaction note below.
+
+### `LLM_TEMPERATURE`
+Default `0.2`. Unparseable falls back to `0.2`.
+
+### `LLM_SYSTEM_PROMPT`
+Default: a built-in instruction set. Leaving it unset is the right choice unless
+you have a specific reason; the built-in already covers citation numbering, which
+is what keeps `[n]` markers resolvable.
+
+### `LLM_EXTRA_BODY`
+Default `""`. JSON object merged into every request body. Use it for
+provider-specific knobs the plugin does not model, e.g.
+
+```
+LLM_EXTRA_BODY={"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"none"}
+```
+
+Malformed JSON is logged and ignored rather than crashing startup.
+
+## Interface
+
+### `LLM_INTERACTIVE`
+Default `true`. Adds the follow-up composer, copy button and expand controls.
+
+### `LLM_QUESTION_MARK_REQUIRED`
+Default `false`. When true, the card only answers questions.
+
+### `LLM_HIDE_NATIVE_ANSWERS`
+Default `true`. Hides SearXNG's own answer box so the two do not compete.
+
+### `LLM_COLLAPSED`
+Default `true`. The card starts collapsed. Note that the collapsed wrapper uses
+`max-height` with `overflow: hidden`, which is why the citation hover menu is a
+body-level fixed overlay rather than a child of the pill it belongs to.
+
+### `LLM_TABS`
+Default `general,science,it,news`. Comma-separated tabs the card renders on.
+
+### `LLM_CONTEXT_DEEP_COUNT` / `LLM_CONTEXT_SHALLOW_COUNT`
+Defaults `5` / `15`. How many results are rendered in full, and how many more are
+rendered briefly, when assembling the context the model is given. Both floored at
+0. Raising them buys coverage and costs prompt tokens; the citation payload grows
+with them too, which is why titles and snippets are capped server-side.
+
+## Reasoning
+
+### `LLM_SHOW_REASONING`
+Default `false`. Renders upstream `reasoning_content` in the collapsible thinking
+region.
+
+OpenAI-compatible endpoints only. Under `gemini` this has no effect: the streaming
+envelope differs and support is deliberately not claimed.
+
+Deployments typically disable reasoning at the gateway (`LLM_EXTRA_BODY` above).
+When this flag is on, the plugin strips just those two suppression keys for the
+request rather than asking you to hand-edit the JSON -- a hand-edited blob is how
+unrelated keys get dropped by accident.
+
+**Interaction that bites:** reasoning tokens are billed out of
+`LLM_MAX_RESPONSE_TOKENS`. With thinking enabled and no extra
+`LLM_REASONING_MAX_TOKENS`, answers shrink measurably (measured against a live
+router: ~3.2-3.8k characters down to 0.4-2.2k). A truncated answer ends
+`finish_reason=length`, and the cache refuses to store truncated or error answers,
+so every reload pays the generation again.
+
+### `LLM_OLLAMA_UNLOAD_AFTER`
+Default `false`. Asks Ollama to unload the model when a stream finishes -- useful
+on a shared GPU, harmful for latency if the card is used repeatedly.
+
+## Cache
+
+### `LLM_CACHE_ENABLED`
+Default `true`. Stores generated answers in SQLite so a repeated question is a
+lookup.
+
+### `LLM_CACHE_TTL_DAYS`
+Default `3`.
+
+### `LLM_CACHE_MAX_ROWS`
+Default `5000`. A row cap only so an unattended instance cannot grow the file
+forever.
+
+### `LLM_CACHE_DIR`
+Default: resolved from the deployment, not from this repo. Override order is
+`LLM_CACHE_DIR`, then the SearXNG data path, then the packaged default. Check the
+resolved path on your own instance before writing rules about it.
+
+Only **answer text** is stored, never citation URLs: the live page supplies them
+each render, so a stale or hostile URL cannot be persisted against a query. Rows
+are keyed on normalised query plus language, so the cache is per-language.
+
+Answers that are truncated, flagged, too short, or carry the plugin's own
+upstream-failure notice are not stored -- pinning a transient failure to a query
+for the whole TTL is the failure mode this gate prevents.
+
+## Not exposed as variables
+
+- `TOKEN_EXPIRY_SEC` (3600) -- lifetime of the HMAC token required by
+  `/ai-stream` and `/ai-auxiliary-search`.
+- `STREAM_TIMEOUT_SEC` (60), `STREAM_CHUNK_SIZE` (512).
+- `CITATION_SNIPPET_CHARS` (220) and the 120-character title cap, which bound the
+  citation payload on every search page.
+
+## A worked configuration
+
+Self-hosted behind a gateway, reasoning suppressed at the router, cache on:
+
+```bash
+LLM_PROVIDER=openai
+LLM_URL=http://gateway.internal:4000/v1/chat/completions
+LLM_MODEL=default
+LLM_KEY=***
+LLM_MAX_RESPONSE_TOKENS=8192
+LLM_TEMPERATURE=1.0
+LLM_EXTRA_BODY={"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"none"}
+LLM_CACHE_ENABLED=true
+LLM_CACHE_TTL_DAYS=3
+LLM_CACHE_MAX_ROWS=5000
+```
+
+Keep the file `0600`, owned by root, and load it with compose `env_file` so the
+key never lands in `docker-compose.yml` or in shell history.

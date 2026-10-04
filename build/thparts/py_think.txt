@@ -1,0 +1,124 @@
+# Per-user "thinking" toggle (2026-10-04).
+#
+# Why this is hand-rolled: SearXNG gives a plugin exactly four hooks --
+# init / pre_search / on_result / post_search -- and PluginInfo carries only
+# id, name, description, preference_section, examples and keywords. There is no
+# API for a plugin to declare its own preference control, and
+# Preferences.parse_form() silently ignores any form key it does not recognise
+# (it only special-cases engine_, category_, plugin_ and tokens), so a
+# custom <input> in the preferences form would simply be dropped and never
+# reach a cookie. The toggle is therefore rendered by an after_request hook
+# (see SXNGPlugin.init) and carried in a cookie the plugin owns.
+#
+# The env var LLM_SHOW_REASONING supplies the default; the cookie, when
+# present, overrides it per visitor.
+
+THINKING_COOKIE = 'sxng_ai_thinking'
+_THINKING_TRUE = frozenset({'1', 'true', 'on', 'yes'})
+_THINKING_FALSE = frozenset({'0', 'false', 'off', 'no'})
+
+# The reasoning markers this plugin emits around upstream reasoning text.
+REASONING_OPEN_TOKEN = '<|im_think|>'
+REASONING_CLOSE_TOKEN = '<|im_end_think|>'
+_REASONING_SPAN_RE = re.compile(
+    re.escape(REASONING_OPEN_TOKEN) + r'.*?' + re.escape(REASONING_CLOSE_TOKEN),
+    re.DOTALL,
+)
+
+
+def resolve_thinking(cookie_value, default):
+    """Decide whether this request should stream reasoning.
+
+    The cookie is authoritative when it parses; anything unrecognised (or
+    absent) falls back to the configured default, so a stale or hand-edited
+    cookie can never leave a visitor in a state the operator did not choose.
+    Returns a real bool -- the value is compared with ``is True`` when it is
+    rendered back into the preferences form.
+    """
+    if cookie_value is None:
+        return bool(default)
+    value = str(cookie_value).strip().lower()
+    if value in _THINKING_TRUE:
+        return True
+    if value in _THINKING_FALSE:
+        return False
+    return bool(default)
+
+
+def strip_reasoning_spans(text):
+    """Remove reasoning spans from a streamed answer before it is cached.
+
+    ``caching()`` collects every chunk the provider generator yields, and that
+    generator wraps upstream reasoning in the markers above. Without this the
+    whole chain of thought is stored and then replayed as answer text on a cache
+    hit, which is both a privacy leak and plainly wrong rendering. The client
+    already excludes reasoning from its own conversation history, so this makes
+    the server-side store agree with it.
+
+    Three cases, in order:
+      1. a complete span is removed wholesale;
+      2. an unterminated span drops everything from its opening marker on --
+         reasoning that never closed is still reasoning, not answer;
+      3. a stray closing marker is dropped.
+
+    A no-op on the overwhelmingly common case (no markers at all), so normal
+    answers are unaffected.
+    """
+    if not text:
+        return ''
+    if REASONING_OPEN_TOKEN not in text and REASONING_CLOSE_TOKEN not in text:
+        return text
+    out = _REASONING_SPAN_RE.sub('', text)
+    open_at = out.find(REASONING_OPEN_TOKEN)
+    if open_at != -1:
+        out = out[:open_at]
+    return out.replace(REASONING_CLOSE_TOKEN, '')
+
+
+def reasoning_request_body(extra_body, show_reasoning):
+    """Return the extra_body to send upstream for one request.
+
+    Symmetric on purpose, so the preferences toggle is a real two-way control
+    rather than one that can only ever enable:
+
+      * ``show_reasoning`` true  -> the suppression keys are removed, letting a
+        reasoning-capable upstream emit reasoning_content;
+      * ``show_reasoning`` false -> the suppression keys are applied, which
+        actively disables reasoning even on a route that would otherwise think.
+
+    An empty ``chat_template_kwargs`` is dropped rather than sent, because some
+    routers re-apply a template default when they see an empty object.
+
+    The caller's mapping is never mutated: this runs per request against the
+    shared plugin instance, so writing through would leak one visitor's choice
+    into every later request regardless of their own setting.
+    """
+    if not isinstance(extra_body, dict):
+        extra_body = {}
+    if show_reasoning:
+        body = {k: v for k, v in extra_body.items() if k not in REASONING_SUPPRESSION_KEYS}
+        tpl = body.get('chat_template_kwargs')
+        if isinstance(tpl, dict):
+            kept = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
+            if kept:
+                body['chat_template_kwargs'] = kept
+            else:
+                body.pop('chat_template_kwargs', None)
+        return body
+
+    # Off: copy first, then apply suppression without disturbing unrelated keys.
+    body = dict(extra_body)
+    for key in REASONING_SUPPRESSION_KEYS:
+        body[key] = 'none'
+    tpl = body.get('chat_template_kwargs')
+    if isinstance(tpl, dict):
+        merged = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
+        merged['enable_thinking'] = False
+        body['chat_template_kwargs'] = merged
+    else:
+        # A non-dict value here is operator-supplied and none of our business.
+        if not isinstance(tpl, str):
+            body['chat_template_kwargs'] = {'enable_thinking': False}
+    return body
+
+

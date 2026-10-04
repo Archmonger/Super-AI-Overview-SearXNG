@@ -1,0 +1,179 @@
+                        /* ------------------------------------------------------------------
+                           CITATION PILL
+                           The model cites with "[1]" / "[1, 5]". Rendered raw that reads as
+                           debug output; collapsed into one chip it reads as a source badge.
+                           One pill per run of adjacent markers, so "sentence [1][2][3]" is a
+                           single chip rather than three.
+
+                           Height budget: the pill is 0.78em text at 1.15 line-height plus
+                           0.13rem padding and a 1px border -- about 1.05rem -- against the
+                           host paragraph's 1.62 line-height on 0.9rem text (~1.46rem). It
+                           therefore never grows the line box, which is the requirement; it
+                           is asserted by measurement in thought/cite.mjs rather than
+                           trusted. The containing block is the paragraph, so it also has to
+                           be position:relative for the menu to anchor against the pill.
+                           ------------------------------------------------------------------ */
+                        .sxng-cite {
+                            position: relative;
+                            display: inline-flex;
+                            vertical-align: baseline;
+                            margin: 0 0.32rem 0 0.18rem;
+                            font-size: 0.78em;
+                            line-height: 1.15;
+                            /* The pill is an affordance, not text: dragging across an
+                               answer should not select the domain name. */
+                            -webkit-user-select: none; user-select: none;
+                        }
+                        .sxng-cite-btn {
+                            display: inline-flex; align-items: center; gap: 0.3rem;
+                            /* Cap the label, not the pill: an unbounded domain would push
+                               the whole line. min-width:0 lets the label shrink below its
+                               content size, which is what makes the ellipsis reachable. */
+                            max-width: 14rem;
+                            padding: 0.13rem 0.46rem 0.13rem 0.4rem;
+                            border: 1px solid var(--sxng-cite-border, var(--sxng-surface-soft));
+                            border-radius: 999px;
+                            background: var(--sxng-cite-bg, var(--sxng-surface-soft));
+                            color: var(--sxng-cite-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.72));
+                            font-family: inherit;
+                            font-size: inherit; font-weight: 600;
+                            letter-spacing: 0.01em;
+                            cursor: pointer;
+                            transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+                        }
+                        .sxng-cite-btn:hover {
+                            background: var(--sxng-cite-hover, var(--sxng-surface-hover));
+                            border-color: var(--sxng-cite-menu-border, var(--sxng-surface-soft));
+                            color: var(--sxng-cite-font-hover, var(--color-base-font, #242424));
+                        }
+                        .sxng-cite-btn:focus-visible {
+                            outline: 2px solid var(--color-result-link-font, #000bbb);
+                            outline-offset: 1px;
+                        }
+                        .sxng-cite-glyph {
+                            flex: 0 0 auto;
+                            width: 0.34rem; height: 0.34rem;
+                            border-radius: 50%;
+                            background: currentColor;
+                            opacity: 0.55;
+                        }
+                        .sxng-cite-label {
+                            min-width: 0;
+                            /* The truncation itself: single line, ellipsis, no wrap. */
+                            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                        }
+                        .sxng-cite-more { flex: 0 0 auto; opacity: 0.75; font-weight: 700; }
+                        .sxng-cite-menu::-webkit-scrollbar { width: 8px; }
+                        .sxng-cite-menu::-webkit-scrollbar-thumb {
+                            background: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.32);
+                            border-radius: 8px;
+                        }
+                        /* A row IS a link: middle-click, cmd-click and copy-link work
+                           without a JS click handler. */
+                        .sxng-cite-item {
+                            display: flex; align-items: flex-start; gap: 0.5rem;
+                            padding: 0.42rem 0.5rem;
+                            border-radius: 9px;
+                            color: inherit; text-decoration: none;
+                            transition: background-color 0.12s ease;
+                        }
+                        .sxng-cite-item + .sxng-cite-item {
+                            /* Hairline only on hover-free rows: a border between every row
+                               reads as a table, which this is not. */
+                            border-top: 1px solid var(--sxng-cite-sep, transparent);
+                        }
+                        .sxng-cite-item:hover, .sxng-cite-item:focus-visible {
+                            background: var(--sxng-cite-hover, var(--sxng-surface-hover));
+                            text-decoration: none;
+                        }
+                        .sxng-cite-item:focus-visible {
+                            outline: 2px solid var(--color-result-link-font, #000bbb);
+                            outline-offset: -2px;
+                        }
+                        .sxng-cite-fav {
+                            flex: 0 0 auto;
+                            width: 1.05rem; height: 1.05rem;
+                            margin-top: 0.1rem;
+                            border-radius: 4px;
+                            display: inline-flex; align-items: center; justify-content: center;
+                            background: var(--sxng-cite-fav-bg, var(--sxng-surface-soft));
+                            overflow: hidden;
+                        }
+                        .sxng-cite-fav img {
+                            width: 100%; height: 100%; object-fit: contain; display: block;
+                        }
+                        /* No favicon: the initial letter keeps the row from looking broken
+                           rather than merely empty. */
+                        .sxng-cite-fav-initial {
+                            font-size: 0.66rem; font-weight: 700; line-height: 1;
+                            color: var(--sxng-cite-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.72));
+                        }
+                        .sxng-cite-text {
+                            min-width: 0; flex: 1 1 auto;
+                        }
+                        .sxng-cite-domain {
+                            display: block;
+                            min-width: 0;
+                            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                            color: var(--sxng-cite-domain-font, var(--color-result-link-font, #000bbb));
+                            font-weight: 600;
+                        }
+                        /* Two-line clamp. Only the -webkit trio does the work here: this
+                           Chrome reports display:flow-root for it and honours the
+                           clamp, while standard line-clamp on display:block does not
+                           clamp at all (measured: 8 lines unclamped). The standard
+                           property is therefore left off rather than kept as
+                           decoration that silently does nothing. */
+                        .sxng-cite-snip {
+                            display: -webkit-box;
+                            -webkit-box-orient: vertical;
+                            -webkit-line-clamp: 2;
+                            overflow: hidden;
+                            margin-top: 0.12rem;
+                            color: var(--sxng-cite-snip-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.7));
+                            font-size: 0.86em;
+                        }
+                        .sxng-cite-state {
+                            padding: 0.5rem 0.6rem;
+                            color: var(--sxng-cite-snip-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.6));
+                            font-size: 0.86em;
+                        }
+                        /* A pill whose sources are all gone (a cached answer replayed
+                           without its source list) degrades to the plain "[1]" it used to
+                           be rather than showing a chip that opens onto nothing. */
+                        .sxng-cite.sxng-cite-bare .sxng-cite-btn {
+                            background: transparent; border-color: transparent;
+                            padding-inline: 0.15rem; cursor: help;
+                        }
+                        .sxng-cite.sxng-cite-bare .sxng-cite-glyph { display: none; }
+
+                        /* The menu is one body-level fixed overlay shared by every badge
+                           (see the note in the renderer for why it cannot be a child of the
+                           pill). It is positioned from JS, so left/top are inline styles and
+                           nothing here anchors it to a containing block. */
+                        .sxng-cite-menu {
+                            position: fixed;
+                            /* Above the show-more gradient band, which floats over the
+                               answer and would otherwise paint over the menu. */
+                            z-index: 90;
+                            top: 0; left: 0;
+                            width: min(22rem, calc(100vw - 1.5rem));
+                            max-height: min(19rem, 55vh);
+                            overflow-y: auto;
+                            padding: 0.3rem;
+                            box-sizing: border-box;
+                            border: 1px solid var(--sxng-cite-menu-border, var(--sxng-surface-soft));
+                            border-radius: 12px;
+                            background: var(--sxng-cite-menu-bg, var(--color-base-background, #fff));
+                            box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.30), 0 2px 6px rgba(0, 0, 0, 0.10);
+                            font-size: 0.84rem; font-weight: 400; line-height: 1.45;
+                            text-align: start;
+                            /* visibility, not display: the box stays laid out so it can be
+                               measured for placement before it becomes visible. */
+                            opacity: 0; visibility: hidden; pointer-events: none;
+                            transition: opacity 0.14s ease, visibility 0s linear 0.14s;
+                        }
+                        .sxng-cite-menu.sxng-cite-menu-open {
+                            opacity: 1; visibility: visible; pointer-events: auto;
+                            transition: opacity 0.14s ease, visibility 0s;
+                        }

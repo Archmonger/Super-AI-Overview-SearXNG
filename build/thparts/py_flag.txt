@@ -1,0 +1,51 @@
+# Reasoning visibility (2026-10-04).
+#
+# The deployment disables upstream reasoning with
+#   LLM_EXTRA_BODY={"chat_template_kwargs":{"enable_thinking":false},
+#                   "reasoning_effort":"none"}
+# which is the right default: reasoning tokens are billed out of the SAME
+# LLM_MAX_RESPONSE_TOKENS budget as the answer, so enabling thinking measurably
+# shrank answers (3.2-3.8k chars down to 0.4-2.2k in A/B against the live
+# router) and a truncated answer ends finish_reason=length, which the cache
+# refuses to store. So thinking stays off unless a deployment explicitly asks
+# for it.
+#
+# But the plugin's own reasoning UI can only render when the upstream actually
+# sends reasoning_content, so a blanket disable also makes that UI dead code.
+# LLM_SHOW_REASONING=true strips just those two suppression keys, which makes
+# the region reachable per-deployment without anyone having to hand-edit a
+# JSON blob and accidentally drop an unrelated key while doing it.
+REASONING_SUPPRESSION_KEYS = ("reasoning_effort",)
+REASONING_SUPPRESSION_NESTED = ("enable_thinking",)
+
+
+def strip_reasoning_suppression(extra_body, show_reasoning):
+    """Return the extra_body to send upstream for this request.
+
+    With ``show_reasoning`` false the body is returned unchanged, so the
+    existing behaviour (and every other key the operator put in
+    ``LLM_EXTRA_BODY``) is untouched.
+
+    With it true, the reasoning-suppression keys are removed:
+      * ``reasoning_effort`` at the top level, and
+      * ``enable_thinking`` inside ``chat_template_kwargs``.
+
+    ``chat_template_kwargs`` is deleted entirely once empty -- sending an empty
+    object makes some routers re-apply a template default, which is the opposite
+    of what was asked for. The input mapping is never mutated: this runs per
+    request on a shared plugin instance, so mutating ``self.extra_body`` would
+    leak the change into every later request regardless of the flag.
+    """
+    if not show_reasoning or not isinstance(extra_body, dict) or not extra_body:
+        return extra_body if isinstance(extra_body, dict) else {}
+    body = {k: v for k, v in extra_body.items() if k not in REASONING_SUPPRESSION_KEYS}
+    tpl = body.get("chat_template_kwargs")
+    if isinstance(tpl, dict):
+        kept = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
+        if kept:
+            body["chat_template_kwargs"] = kept
+        else:
+            body.pop("chat_template_kwargs", None)
+    return body
+
+

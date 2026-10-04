@@ -1,0 +1,18 @@
+                            --sxng-user-bg: rgba(48, 80, 255, 0.08);
+                            --sxng-user-fg: var(--color-base-font, #333);
+                            /* Reasoning disclosure. Light values are derived from
+                               --color-base-font-rgb so they track whatever the active
+                               theme paints, and are declared per-theme (not inline in
+                               the rules) so the two dark blocks can override each one. */
+                            --sxng-thought-bg: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.045);
+                            --sxng-thought-border: var(--color-result-border, #ddd);
+                            --sxng-thought-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.82);
+                            --sxng-thought-label: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.72);
+                            --sxng-thought-meta: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5);
+                            --sxng-thought-divider: var(--color-result-border, #ddd);
+                            --sxng-thought-summary-hover: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.06);
+                            /* Sheen midpoint must be LIGHTER than the label or the sweep
+                               reads as a smudge instead of motion. */
+                            --sxng-thought-shimmer: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.28);
+                            --sxng-thought-accent: var(--color-result-link-font, #000bbb);
+                        }}

@@ -1,0 +1,158 @@
+                        /* ------------------------------------------------------------------
+                           Reasoning disclosure (the "thinking" region)
+                           ------------------------------------------------------------------
+                           A details/summary pair the streaming state machine builds when
+                           the model emits a reasoning block. Two visual states, carried by
+                           one class on the <details>:
+
+                             .sxng-reasoning-live   the model is still reasoning
+                             (class absent)         reasoning has closed
+
+                           Two pieces of the header are CSS-GENERATED, not text nodes:
+
+                             summary::before { content: attr(data-live-label) }
+                             summary::after  { content: attr(data-thought-duration) }
+
+                           That is load-bearing, not decorative: "Copy answer" walks the
+                           answer tree collecting text, so a real text node reading
+                           "Thoughts" or "12s" would paste ahead of the answer. Generated
+                           content is invisible to that walk, exactly as the code card's
+                           language label already is.
+                           ------------------------------------------------------------------ */
+                        .sxng-reasoning {
+                            margin: 0 0 0.9rem 0;
+                            border: 1px solid var(--sxng-thought-border, transparent);
+                            border-radius: 12px;
+                            background: var(--sxng-thought-bg, var(--sxng-surface-soft));
+                            color: var(--sxng-thought-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.85));
+                            overflow: hidden;
+                            font-size: 0.88rem;
+                        }
+                        /* The summary IS the card header: full-row click target, and the
+                           same padding rhythm as the code card's header bar so the two
+                           read as one family. */
+                        .sxng-reasoning summary {
+                            display: flex; align-items: center; gap: 0.5rem;
+                            padding: 0.42rem 0.7rem;
+                            cursor: pointer;
+                            list-style: none;
+                            -webkit-user-select: none; user-select: none;
+                            color: var(--sxng-thought-label, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.72));
+                            font-size: 0.82em; font-weight: 600;
+                            letter-spacing: 0.02em;
+                            transition: background-color 0.15s ease, color 0.15s ease;
+                        }
+                        /* Hide both native markers: Chrome uses the pseudo-element, and
+                           some themes show a marker via ::marker instead. */
+                        .sxng-reasoning summary::-webkit-details-marker { display: none; }
+                        .sxng-reasoning summary::marker { content: ''; }
+                        .sxng-reasoning summary:hover {
+                            background: var(--sxng-thought-summary-hover, var(--sxng-surface-hover));
+                            color: var(--sxng-thought-font);
+                        }
+                        .sxng-reasoning summary:focus-visible {
+                            outline: 2px solid var(--color-result-link-font, #000bbb);
+                            outline-offset: -2px;
+                            border-radius: 10px;
+                        }
+                        .sxng-reasoning summary::before {
+                            content: attr(data-live-label);
+                            min-width: 0; overflow: hidden;
+                            white-space: nowrap; text-overflow: ellipsis;
+                        }
+                        /* Live state: the label sweeps a sheen across itself. Preferred
+                           over a spinner because a spinner being swapped out shifts the
+                           row; the label never changes width. */
+                        .sxng-reasoning-live summary { color: var(--sxng-thought-label); }
+                        .sxng-reasoning-live summary::before {
+                            background-image: linear-gradient(
+                                90deg,
+                                var(--sxng-thought-label) 0%,
+                                var(--sxng-thought-shimmer) 45%,
+                                var(--sxng-thought-label) 90%
+                            );
+                            background-size: 220% 100%;
+                            background-repeat: no-repeat;
+                            -webkit-background-clip: text; background-clip: text;
+                            -webkit-text-fill-color: transparent; color: transparent;
+                            animation: sxng-thought-shimmer 1.7s ease-in-out infinite;
+                        }
+                        @keyframes sxng-thought-shimmer {
+                            0% { background-position: 130% 0; }
+                            100% { background-position: -30% 0; }
+                        }
+                        /* Elapsed time: right-aligned, muted, and only ever present after
+                           reasoning closes -- mid-reasoning there is nothing honest to
+                           show. tabular-nums stops the digits jittering. */
+                        .sxng-reasoning summary::after {
+                            content: attr(data-thought-duration);
+                            flex: 0 0 auto; margin-inline-start: auto;
+                            font-weight: 500; font-size: 0.92em;
+                            font-variant-numeric: tabular-nums;
+                            letter-spacing: 0;
+                            color: var(--sxng-thought-meta, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5));
+                        }
+                        /* Live dot sits at the head of the row, so nothing shifts when
+                           reasoning ends and the chevron takes its place. */
+                        .sxng-reasoning-live summary .sxng-thought-dot {
+                            flex: 0 0 auto;
+                            width: 0.42rem; height: 0.42rem;
+                            border-radius: 50%;
+                            background: var(--sxng-thought-accent, var(--color-result-link-font, #000bbb));
+                            animation: sxng-thought-pulse 1.25s ease-in-out infinite;
+                        }
+                        @keyframes sxng-thought-pulse {
+                            0%, 100% { opacity: 0.28; transform: scale(0.72); }
+                            50% { opacity: 1; transform: scale(1); }
+                        }
+                        /* Chevron drawn with borders, not an inline <svg>, so building
+                           the disclosure still needs no markup string to assign. */
+                        .sxng-thought-chev {
+                            flex: 0 0 auto;
+                            width: 0.38rem; height: 0.38rem;
+                            border-right: 1.6px solid currentColor;
+                            border-bottom: 1.6px solid currentColor;
+                            transform: rotate(45deg);
+                            opacity: 0.55;
+                            transition: transform 0.2s ease, opacity 0.2s ease;
+                        }
+                        /* Closed: chevron points right. Open: it unfolds to point down. */
+                        .sxng-reasoning:not([open]) summary .sxng-thought-chev { transform: rotate(-45deg); }
+                        .sxng-reasoning[open] summary {
+                            display: flex;
+                            border-bottom: 1px solid var(--sxng-thought-divider, var(--sxng-hairline, #ddd));
+                        }
+                        .sxng-reasoning[open] summary .sxng-thought-chev {
+                            transform: rotate(45deg);
+                            opacity: 0.8;
+                        }
+                        .sxng-reasoning:hover summary .sxng-thought-chev { opacity: 0.9; }
+                        .sxng-thought-content {
+                            /* padding, not margin: the body text then never sits under a
+                               rounded corner, and the open state has a real surface. */
+                            padding: 0.55rem 0.7rem 0.7rem;
+                            white-space: pre-wrap;
+                            overflow-wrap: anywhere;
+                            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                            font-size: 0.92em; line-height: 1.6;
+                            color: var(--sxng-thought-font);
+                            animation: sxng-fade-in 0.25s ease-out;
+                        }
+                        @media (prefers-reduced-motion: reduce) {
+                            .sxng-reasoning-live summary::before,
+                            .sxng-reasoning-live summary .sxng-thought-dot,
+                            .sxng-thought-content {
+                                animation: none;
+                            }
+                            /* The sheen exists only as a clipped gradient with a
+                               transparent fill; killing the animation without restoring
+                               a colour would leave the label invisible. */
+                            .sxng-reasoning-live summary::before {
+                                -webkit-text-fill-color: var(--sxng-thought-label);
+                                color: var(--sxng-thought-label);
+                                background-image: none;
+                            }
+                            .sxng-reasoning-live summary .sxng-thought-dot { opacity: 0.75; }
+                            .sxng-reasoning summary,
+                            .sxng-thought-chev { transition: none; }
+                        }

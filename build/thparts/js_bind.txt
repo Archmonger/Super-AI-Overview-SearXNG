@@ -1,0 +1,16 @@
+    /* Badge hover menus are delegated from the answer container rather than
+       bound per badge: the streaming reconcile destroys and recreates inline
+       nodes on every pass, so listeners attached to a badge would be dropped
+       with it, and any registry keyed by node would leak. */
+    if (is_interactive && typeof data !== 'undefined' && data) {
+        data.addEventListener('pointerover', citeOnPointerOver);
+        data.addEventListener('pointerout', citeOnPointerOut);
+        data.addEventListener('click', citeOnActivate);
+        data.addEventListener('focusin', citeOnFocusIn);
+        data.addEventListener('keydown', citeOnKeynav);
+        /* The overlay is appended to <body>, so its own dismissal listeners are
+           bound once, here, rather than on first show -- a menu that opened for
+           the first time could otherwise never be dismissed by a click outside. */
+        citeBindDismiss();
+    }
+

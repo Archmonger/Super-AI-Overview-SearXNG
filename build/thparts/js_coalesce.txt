@@ -1,0 +1,47 @@
+
+                        /* Adjacent citation markers become ONE badge.
+
+                           The tokenizer emits a token per marker, so "[1][2]" and "[1] [2]"
+                           arrive as two tokens -- grouping inside renderCitations cannot see
+                           them together, because by then they are two independent nodes and
+                           each would draw its own chip for one sentence. The merge therefore
+                           has to happen here, while the token stream still shows them
+                           side by side.
+
+                           Only whitespace may sit between them. Any other content the reader
+                           can see means these are two separate claims about two separate
+                           parts of the sentence, so they stay two badges.
+
+                           Runs separated by a dropped provenance marker merge, because
+                           coalescePlain has already removed the "[*]" and the whitespace
+                           around it collapses: nothing visible separates the two. */
+                        function coalesceCites(toks) {
+                            const merged = [];
+                            for (const tk of toks) {
+                                if (tk.t === 'cite') {
+                                    /* Walk back over whitespace held since the last real
+                                       token; if a citation sits there, absorb the gap and
+                                       this marker into it. */
+                                    let j = merged.length;
+                                    while (j > 0 && merged[j - 1].t === 'ws') j--;
+                                    if (j > 0 && merged[j - 1].t === 'cite') {
+                                        merged[j - 1].v += merged.slice(j).map((x) => x.v).join('') + tk.v;
+                                        merged.length = j;
+                                        continue;
+                                    }
+                                    merged.push({ t: 'cite', v: tk.v });
+                                    continue;
+                                }
+                                /* Held as 'ws' rather than 'text' so a later merge can tell
+                                   "whitespace that turned out to sit between two citations"
+                                   from whitespace that is ordinary prose spacing. */
+                                if (tk.t === 'text' && tk.v && /^\s+$/.test(tk.v)) {
+                                    merged.push({ t: 'ws', v: tk.v });
+                                    continue;
+                                }
+                                merged.push(tk);
+                            }
+                            /* Whitespace that never ended up between two citations is real
+                               text and must render: dropping it would weld words together. */
+                            return merged.map((tk) => (tk.t === 'ws' ? { t: 'text', v: tk.v } : tk));
+                        }

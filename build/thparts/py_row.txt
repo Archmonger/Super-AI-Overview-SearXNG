@@ -1,0 +1,87 @@
+    # ---- preferences-page toggle -------------------------------------------
+    #
+    # Rendered into SearXNG's own /preferences page rather than registered as a
+    # preference, because the plugin API offers no way to do the latter (see the
+    # note above the helpers). Anchored on the AI Answers plugin's own fieldset,
+    # which SearXNG already renders for the on/off row, so this sits directly
+    # beneath it and reads as one group.
+    #
+    # Deliberately defensive: if a future SearXNG changes that markup, the
+    # anchor simply is not found and the page is returned untouched -- the
+    # feature disappears instead of corrupting the settings page.
+
+    #: Unique to the plugin row SearXNG builds from PluginInfo.
+    _PREF_ANCHOR = b'id="plugin_labelledbyai_answers"'
+    _PREF_ROW_END = b'</fieldset>'
+
+    #: Static markup only. Nothing from the request, the cookie value, or the
+    #: model is ever interpolated, so the injection point is not an XSS surface
+    #: even though this page ships without a CSP header. The checkbox state is
+    #: rendered as the literal word "checked" or nothing at all.
+    _PREF_ROW_TEMPLATE = (
+        '<fieldset><legend id="pref_sxng_ai_thinking">AI reasoning</legend>'
+        '<div class="value"><input type="checkbox" id="sxng-ai-thinking"'
+        ' class="checkbox-onoff reversed-checkbox"'
+        ' aria-labelledby="sxng_ai_thinking_desc"%s></div>'
+        '<div class="description" id="sxng_ai_thinking_desc">'
+        "Stream the model's reasoning into the answer box. Takes effect"
+        ' immediately and applies to newly generated answers; an answer already'
+        ' in the cache is replayed without reasoning.</div></fieldset>'
+        '<script>(function(){'
+        'var c=document.getElementById("sxng-ai-thinking");'
+        'if(!c){return;}'
+        'c.addEventListener("change",function(){'
+        'document.cookie="%s="+(c.checked?"on":"off")+";path=/;max-age=31536000;SameSite=Lax";'
+        '});'
+        '})();</script>'
+    )
+
+    def _thinking_preference_html(self, show_reasoning):
+        """Build the toggle row. ``show_reasoning`` is a bool, never request
+        data, so the only two possible renderings are ' checked' or ''."""
+        return self._PREF_ROW_TEMPLATE % (
+            ' checked' if show_reasoning is True else '',
+            THINKING_COOKIE,
+        )
+
+    def _inject_thinking_preference(self, response):
+        """after_request hook: add the toggle to /preferences only.
+
+        Guards run cheapest-first so normal searches pay nothing: a path test,
+        then a status/mimetype test, then the body search.
+        """
+        try:
+            if request.path != '/preferences':
+                return response
+            if response.status_code != 200 or response.is_streamed:
+                return response
+            if not response.mimetype.startswith('text/html'):
+                return response
+            body = response.get_data()
+            anchor_at = body.find(self._PREF_ANCHOR)
+            if anchor_at == -1:
+                return response
+            row_end = body.find(self._PREF_ROW_END, anchor_at)
+            if row_end == -1:
+                return response
+            insert_at = row_end + len(self._PREF_ROW_END)
+
+            show_reasoning = resolve_thinking(
+                request.cookies.get(THINKING_COOKIE), self.show_reasoning)
+            row = self._thinking_preference_html(show_reasoning).encode('utf-8')
+
+            # Already injected (e.g. an error page re-entering the hook): leave
+            # it alone rather than stacking a second control.
+            if row in body:
+                return response
+
+            # Content-Encoding would make the decoded body wrong to replace.
+            response.headers.pop('Content-Length', None)
+            for header in ('Content-Encoding', 'ETag', 'Last-Modified'):
+                response.headers.pop(header, None)
+            response.set_data(body[:insert_at] + row + body[insert_at:])
+        except Exception as exc:  # noqa: BLE001 - never break the settings page
+            self.log.debug('%s: could not add the reasoning toggle: %s', PLUGIN_NAME, exc)
+        return response
+
+

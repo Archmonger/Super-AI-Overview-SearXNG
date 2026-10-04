@@ -1,0 +1,15 @@
+                            /* Explicit hexes, never color-mix(): this has to render the
+                               same in a browser without color-mix support. */
+                            --sxng-cite-bg: #2a2c33;
+                            --sxng-cite-border: #3d4048;
+                            --sxng-cite-font: #b9bcc6;
+                            --sxng-cite-hover: #34363e;
+                            --sxng-cite-font-hover: #e8e8e8;
+                            /* Elevated, so lighter than the page rather than matching it:
+                               in dark themes the shadow alone does not read. */
+                            --sxng-cite-menu-bg: #2f3239;
+                            --sxng-cite-menu-border: #3d4048;
+                            --sxng-cite-sep: #34363e;
+                            --sxng-cite-fav-bg: #34363e;
+                            --sxng-cite-domain-font: #7aacff;
+                            --sxng-cite-snip-font: #9ea0aa;

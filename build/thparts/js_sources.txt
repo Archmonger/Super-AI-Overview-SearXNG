@@ -1,0 +1,7 @@
+    let urls = __JS_URLS__;
+    /* Per-source display metadata for the citation pill, index-parallel with
+       `urls` (see _citation_sources). May legitimately be empty: an answer
+       replayed from the server-side cache has prose but no sources, since
+       storing caller-supplied URLs would let any tk holder poison what [3]
+       links to for everyone. The pill degrades to the plain "[1]" then. */
+    let sources = __JS_SOURCES__;

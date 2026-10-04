@@ -1,0 +1,13 @@
+        } finally {
+            isStreaming = false;
+            /* Safety net for the live indicator. Three paths leave startStream: the
+               normal one, the "no response" early return, and the catch. The closer-tag
+               call stamps the duration accurately; this sweep guarantees that whatever
+               path the stream took, no disclosure is left pulsing on a finished answer.
+               Idempotent, so it is a no-op in the normal case. */
+            if (data && data.querySelectorAll) {
+                Array.prototype.forEach.call(
+                    data.querySelectorAll('.sxng-reasoning-live'),
+                    endReasoning
+                );
+            }

@@ -1,0 +1,6 @@
+                            const thoughtText = streamBuffer.substring(0, closeIdx);
+                            if (thoughtDiv) {
+                                thoughtDiv.textContent += thoughtText;
+                                endReasoning(thoughtDiv.parentElement);
+                            }
+                            isThinking = false;

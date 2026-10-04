@@ -1,0 +1,14 @@
+                            /* Citation badge. Derives from the same --color-base-font-rgb
+                               the rest of the card uses, so it tracks the theme's own ink
+                               rather than inventing a grey that drifts in a custom theme. */
+                            --sxng-cite-bg: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.055);
+                            --sxng-cite-border: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.12);
+                            --sxng-cite-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.72);
+                            --sxng-cite-hover: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.085);
+                            --sxng-cite-font-hover: var(--color-base-font, #242424);
+                            --sxng-cite-menu-bg: var(--color-base-background, #fff);
+                            --sxng-cite-menu-border: var(--color-result-border, #ddd);
+                            --sxng-cite-sep: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.08);
+                            --sxng-cite-fav-bg: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.06);
+                            --sxng-cite-domain-font: var(--color-result-link-font, #000bbb);
+                            --sxng-cite-snip-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.68);
