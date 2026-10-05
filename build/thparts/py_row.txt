@@ -25,8 +25,9 @@
         ' aria-labelledby="sxng_ai_thinking_desc"%s></div>'
         '<div class="description" id="sxng_ai_thinking_desc">'
         "Stream the model's reasoning into the answer box. Takes effect"
-        ' immediately and applies to newly generated answers; an answer already'
-        ' in the cache is replayed without reasoning.</div></fieldset>'
+        ' immediately. Answers generated with reasoning are never stored in the'
+        ' shared cache, so a thought process cannot be replayed to someone who'
+        ' did not ask for it; those answers are generated fresh each time.</div></fieldset>'
         '<script>(function(){'
         'var c=document.getElementById("sxng-ai-thinking");'
         'if(!c){return;}'

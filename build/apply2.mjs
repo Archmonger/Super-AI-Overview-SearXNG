@@ -109,7 +109,9 @@ sub(`            generator = stream_gemini if self.is_gemini else stream_openai_
             # not store, so caching either would answer a different question
             # than the one saved.  Regenerate needs no special case -- it *is*
             # an initial response, so INSERT OR REPLACE overwrites the row it
-            # just read, which is exactly the required behaviour.
+            # just read, which is exactly the required behaviour.  (A thinking
+            # request stores nothing at all, so for it there is no row to read or
+            # overwrite; the same call simply declines.  See AnswerCache.put.)
             cache_worthy = (not prev_answer) and bool(q.strip()) and q.strip() != 'Continue'
             cached_query = q
             cached_lang = lang

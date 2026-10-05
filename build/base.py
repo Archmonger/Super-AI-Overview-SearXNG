@@ -2382,7 +2382,7 @@ class SXNGPlugin(Plugin):
                             data_str = line[6:].strip()
                             if data_str == "[DONE]":
                                 if in_reasoning_block:
-                                    yield "\n</think>\n\n"
+                                    yield "\n" + REASONING_CLOSE_TOKEN + "\n\n"
                                 return
                             try:
                                 obj, _ = decoder.raw_decode(data_str)
@@ -2412,13 +2412,13 @@ class SXNGPlugin(Plugin):
                                 
                                 if reasoning and isinstance(reasoning, str):
                                     if not in_reasoning_block:
-                                        yield "<think>\n"
+                                        yield REASONING_OPEN_TOKEN + "\n"
                                         in_reasoning_block = True
                                     yield reasoning
                                     
                                 if content and isinstance(content, str):
                                     if in_reasoning_block:
-                                        yield "\n</think>\n\n"
+                                        yield "\n" + REASONING_CLOSE_TOKEN + "\n\n"
                                         in_reasoning_block = False
                                     yield content
                             except json.JSONDecodeError:
@@ -2428,7 +2428,7 @@ class SXNGPlugin(Plugin):
                                 pass
                     
                     if in_reasoning_block:
-                        yield "\n</think>\n\n"
+                        yield "\n" + REASONING_CLOSE_TOKEN + "\n\n"
                 except Exception as e:
                     logger.error(f"{PLUGIN_NAME}: {self.provider} stream error: {e}")
                     yield f"\n⚠️ Connection Error: {e}\n"

@@ -3972,13 +3972,20 @@ class AnswerCache:
 
     # -- api ------------------------------------------------------------
 
-    def get(self, query: str, lang: str) -> typing.Optional[dict]:
+    def get(self, query: str, lang: str, thinking: bool = False) -> typing.Optional[dict]:
         """Return the cached entry for this query/language, or None.
+
+        ``thinking`` is the caller's reasoning preference.  A thinking request
+        always gets None: the store holds plain answer text, and the replay path
+        draws text through the markdown renderer, which does not know the
+        reasoning markers -- a stored chain of thought would have appeared as
+        literal markup in the answer.  Generating for those requests is the
+        correct answer rather than a miss to be papered over.
 
         Returns None on miss, on expiry, and on any storage failure -- the
         caller treats all three identically and just generates.
         """
-        if not self.enabled:
+        if not self.enabled or thinking:
             return None
         key = cache_key(query, lang)
         if not key:
@@ -4012,7 +4019,8 @@ class AnswerCache:
             return None
 
     def put(self, query: str, lang: str, answer: str,
-            finish_reason: typing.Optional[str] = None) -> bool:
+            finish_reason: typing.Optional[str] = None,
+            thinking: bool = False) -> bool:
         """Store (or overwrite) the initial answer.  Returns True when stored.
 
         Refuses anything that is not a real answer: empty text, an upstream
@@ -4021,12 +4029,23 @@ class AnswerCache:
         hide the fact that it was ever broken.  `finish_reason` is the
         provider's own verdict on how the stream ended, gathered from the
         chunks as they arrived.
+
+        ``thinking`` requests store nothing, mirroring get(): the store is a
+        plain-text answer cache and the replay path cannot draw a thought panel,
+        so a chain of thought must not be able to come back as somebody else's
+        answer prose.  Anything that still wears reasoning markers is refused for
+        the same reason even on the plain path -- the writer strips those spans,
+        so text arriving here with them intact got past a bug, which is exactly
+        when a redundant gate earns its keep.
+
         Stored columns: answer text plus timestamps only -- see the module
         header for why the citation URL list is deliberately not persisted.
         """
-        if not self.enabled:
+        if not self.enabled or thinking:
             return False
         if not is_storable(answer, finish_reason):
+            return False
+        if not reasoning_is_storable(answer):
             return False
         key = cache_key(query, lang)
         if not key:
@@ -4049,7 +4068,11 @@ class AnswerCache:
             return False
 
     def invalidate(self, query: str, lang: str) -> int:
-        """Drop one entry. Used by regeneration for an explicit fresh start."""
+        """Drop one entry. Used by regeneration for an explicit fresh start.
+
+        No thinking argument: a thinking answer is never stored, so there is
+        exactly one row per question to drop.
+        """
         if not self.enabled:
             return 0
         key = cache_key(query, lang)
@@ -4128,6 +4151,13 @@ def cache_key(query: str, lang: str) -> str:
     produces -- "Apple Pie", "apple  pie" and "APPLE PIE\r\n" are the same
     question and should not each burn a generation.  Nothing else is normalised:
     doing more (stemming, punctuation) risks answering a different question.
+
+    Deliberately has no notion of the thinking toggle: a thinking answer is never
+    stored at all (see get/put), so there is only ever one row per question.  A
+    second namespace would have bought cache hits for thinking visitors at the
+    cost of a row whose reasoning markers the replay path cannot render -- it
+    would have drawn them as literal prose.  Refusing is the honest shape until
+    that path can build a disclosure.
     """
     if not isinstance(query, str):
         return ""
@@ -4192,35 +4222,6 @@ REASONING_SUPPRESSION_KEYS = ("reasoning_effort",)
 REASONING_SUPPRESSION_NESTED = ("enable_thinking",)
 
 
-def strip_reasoning_suppression(extra_body, show_reasoning):
-    """Return the extra_body to send upstream for this request.
-
-    With ``show_reasoning`` false the body is returned unchanged, so the
-    existing behaviour (and every other key the operator put in
-    ``LLM_EXTRA_BODY``) is untouched.
-
-    With it true, the reasoning-suppression keys are removed:
-      * ``reasoning_effort`` at the top level, and
-      * ``enable_thinking`` inside ``chat_template_kwargs``.
-
-    ``chat_template_kwargs`` is deleted entirely once empty -- sending an empty
-    object makes some routers re-apply a template default, which is the opposite
-    of what was asked for. The input mapping is never mutated: this runs per
-    request on a shared plugin instance, so mutating ``self.extra_body`` would
-    leak the change into every later request regardless of the flag.
-    """
-    if not show_reasoning or not isinstance(extra_body, dict) or not extra_body:
-        return extra_body if isinstance(extra_body, dict) else {}
-    body = {k: v for k, v in extra_body.items() if k not in REASONING_SUPPRESSION_KEYS}
-    tpl = body.get("chat_template_kwargs")
-    if isinstance(tpl, dict):
-        kept = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
-        if kept:
-            body["chat_template_kwargs"] = kept
-        else:
-            body.pop("chat_template_kwargs", None)
-    return body
-
 # Per-user "thinking" toggle (2026-10-04).
 #
 # Why this is hand-rolled: SearXNG gives a plugin exactly four hooks --
@@ -4240,13 +4241,44 @@ THINKING_COOKIE = 'sxng_ai_thinking'
 _THINKING_TRUE = frozenset({'1', 'true', 'on', 'yes'})
 _THINKING_FALSE = frozenset({'0', 'false', 'off', 'no'})
 
-# The reasoning markers this plugin emits around upstream reasoning text.
-REASONING_OPEN_TOKEN = '<|im_think|>'
-REASONING_CLOSE_TOKEN = '<|im_end_think|>'
+# The markers the provider generator wraps upstream reasoning in, and the ones
+# the cache scrubber removes.  ONE definition, shared by both sides.
+#
+# They used to be two different vocabularies: the generator emitted the pair the
+# models themselves use, while the scrubber matched a ChatML-shaped pair that
+# nothing emitted.  The scrub therefore matched nothing, so every thinking answer
+# stored its chain of thought verbatim and replayed it as answer prose on the next
+# hit.  Nothing rendered wrongly, so nothing looked broken.
+# Keep the generator building its literals from these names (see base.py) and the
+# drift cannot come back.
+#
+# Assembled by concatenation for the same reason RESEARCH_OPEN_TOKEN is: these are
+# turn-control tokens, and keeping them built from parts keeps the literals out of
+# transcripts, logs, and diff noise.
+REASONING_OPEN_TOKEN = "<" + "think" + ">"
+REASONING_CLOSE_TOKEN = "<" + "/think" + ">"
 _REASONING_SPAN_RE = re.compile(
     re.escape(REASONING_OPEN_TOKEN) + r'.*?' + re.escape(REASONING_CLOSE_TOKEN),
     re.DOTALL,
 )
+
+
+def reasoning_is_storable(text):
+    """True when ``text`` is safe to hand to the shared answer cache.
+
+    A cached row is replayed to whoever asks the same question next, and the
+    page ships no CSP header, so reasoning must never be able to arrive inside
+    somebody else's answer prose. The cache calls this as a second gate: the
+    writer already strips these spans, and a text that still carries them got
+    here through a bug -- which is precisely when a redundant check pays off.
+
+    Deliberately about the markers only. Reasoning text with the markers lost
+    cannot be detected by shape without guessing, and guessing would start
+    refusing real answers.
+    """
+    if not isinstance(text, str) or not text:
+        return True
+    return (REASONING_OPEN_TOKEN not in text) and (REASONING_CLOSE_TOKEN not in text)
 
 
 def resolve_thinking(cookie_value, default):
@@ -4665,8 +4697,9 @@ class SXNGPlugin(Plugin):
         ' aria-labelledby="sxng_ai_thinking_desc"%s></div>'
         '<div class="description" id="sxng_ai_thinking_desc">'
         "Stream the model's reasoning into the answer box. Takes effect"
-        ' immediately and applies to newly generated answers; an answer already'
-        ' in the cache is replayed without reasoning.</div></fieldset>'
+        ' immediately. Answers generated with reasoning are never stored in the'
+        ' shared cache, so a thought process cannot be replayed to someone who'
+        ' did not ask for it; those answers are generated fresh each time.</div></fieldset>'
         '<script>(function(){'
         'var c=document.getElementById("sxng-ai-thinking");'
         'if(!c){return;}'
@@ -4759,7 +4792,10 @@ class SXNGPlugin(Plugin):
             if not q:
                 abort(404)
 
-            entry = self.cache.get(q, lang)
+            # Same cookie, same default, same function as the stream path: two
+            # readings of the preference that could disagree is how this bug hid.
+            entry = self.cache.get(q, lang, resolve_thinking(
+                request.cookies.get(THINKING_COOKIE), self.show_reasoning))
             if not entry:
                 abort(404)
 
@@ -5110,7 +5146,7 @@ class SXNGPlugin(Plugin):
                             if data_str == "[DONE]":
                                 tool_out["calls"] = tool_calls
                                 if in_reasoning_block:
-                                    yield "\n</think>\n\n"
+                                    yield "\n" + REASONING_CLOSE_TOKEN + "\n\n"
                                 return
                             try:
                                 obj, _ = decoder.raw_decode(data_str)
@@ -5163,13 +5199,13 @@ class SXNGPlugin(Plugin):
                                 
                                 if reasoning and isinstance(reasoning, str):
                                     if not in_reasoning_block:
-                                        yield "<think>\n"
+                                        yield REASONING_OPEN_TOKEN + "\n"
                                         in_reasoning_block = True
                                     yield defang_research_tokens(reasoning)
                                     
                                 if content and isinstance(content, str):
                                     if in_reasoning_block:
-                                        yield "\n</think>\n\n"
+                                        yield "\n" + REASONING_CLOSE_TOKEN + "\n\n"
                                         in_reasoning_block = False
                                     yield defang_research_tokens(content)
                             except json.JSONDecodeError:
@@ -5180,7 +5216,7 @@ class SXNGPlugin(Plugin):
                     
                     tool_out["calls"] = tool_calls
                     if in_reasoning_block:
-                        yield "\n</think>\n\n"
+                        yield "\n" + REASONING_CLOSE_TOKEN + "\n\n"
                 except Exception as e:
                     logger.error(f"{PLUGIN_NAME}: {self.provider} stream error: {e}")
                     yield f"\n⚠️ Connection Error: {e}\n"
@@ -5437,7 +5473,9 @@ class SXNGPlugin(Plugin):
             # not store, so caching either would answer a different question
             # than the one saved.  Regenerate needs no special case -- it *is*
             # an initial response, so INSERT OR REPLACE overwrites the row it
-            # just read, which is exactly the required behaviour.
+            # just read, which is exactly the required behaviour.  (A thinking
+            # request stores nothing at all, so for it there is no row to read or
+            # overwrite; the same call simply declines.  See AnswerCache.put.)
             cache_worthy = (not prev_answer) and bool(q.strip()) and q.strip() != 'Continue'
             cached_query = q
             cached_lang = lang
@@ -5452,7 +5490,8 @@ class SXNGPlugin(Plugin):
                 if not cache_worthy:
                     return
                 try:
-                    self.cache.put(cached_query, cached_lang, text, finish_reason)
+                    self.cache.put(cached_query, cached_lang, text, finish_reason,
+                                   show_reasoning)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(f"{PLUGIN_NAME}: answer cache write failed: {exc}")
 

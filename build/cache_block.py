@@ -103,13 +103,20 @@ class AnswerCache:
 
     # -- api ------------------------------------------------------------
 
-    def get(self, query: str, lang: str) -> typing.Optional[dict]:
+    def get(self, query: str, lang: str, thinking: bool = False) -> typing.Optional[dict]:
         """Return the cached entry for this query/language, or None.
+
+        ``thinking`` is the caller's reasoning preference.  A thinking request
+        always gets None: the store holds plain answer text, and the replay path
+        draws text through the markdown renderer, which does not know the
+        reasoning markers -- a stored chain of thought would have appeared as
+        literal markup in the answer.  Generating for those requests is the
+        correct answer rather than a miss to be papered over.
 
         Returns None on miss, on expiry, and on any storage failure -- the
         caller treats all three identically and just generates.
         """
-        if not self.enabled:
+        if not self.enabled or thinking:
             return None
         key = cache_key(query, lang)
         if not key:
@@ -143,7 +150,8 @@ class AnswerCache:
             return None
 
     def put(self, query: str, lang: str, answer: str,
-            finish_reason: typing.Optional[str] = None) -> bool:
+            finish_reason: typing.Optional[str] = None,
+            thinking: bool = False) -> bool:
         """Store (or overwrite) the initial answer.  Returns True when stored.
 
         Refuses anything that is not a real answer: empty text, an upstream
@@ -152,12 +160,23 @@ class AnswerCache:
         hide the fact that it was ever broken.  `finish_reason` is the
         provider's own verdict on how the stream ended, gathered from the
         chunks as they arrived.
+
+        ``thinking`` requests store nothing, mirroring get(): the store is a
+        plain-text answer cache and the replay path cannot draw a thought panel,
+        so a chain of thought must not be able to come back as somebody else's
+        answer prose.  Anything that still wears reasoning markers is refused for
+        the same reason even on the plain path -- the writer strips those spans,
+        so text arriving here with them intact got past a bug, which is exactly
+        when a redundant gate earns its keep.
+
         Stored columns: answer text plus timestamps only -- see the module
         header for why the citation URL list is deliberately not persisted.
         """
-        if not self.enabled:
+        if not self.enabled or thinking:
             return False
         if not is_storable(answer, finish_reason):
+            return False
+        if not reasoning_is_storable(answer):
             return False
         key = cache_key(query, lang)
         if not key:
@@ -180,7 +199,11 @@ class AnswerCache:
             return False
 
     def invalidate(self, query: str, lang: str) -> int:
-        """Drop one entry. Used by regeneration for an explicit fresh start."""
+        """Drop one entry. Used by regeneration for an explicit fresh start.
+
+        No thinking argument: a thinking answer is never stored, so there is
+        exactly one row per question to drop.
+        """
         if not self.enabled:
             return 0
         key = cache_key(query, lang)
@@ -259,6 +282,13 @@ def cache_key(query: str, lang: str) -> str:
     produces -- "Apple Pie", "apple  pie" and "APPLE PIE\r\n" are the same
     question and should not each burn a generation.  Nothing else is normalised:
     doing more (stemming, punctuation) risks answering a different question.
+
+    Deliberately has no notion of the thinking toggle: a thinking answer is never
+    stored at all (see get/put), so there is only ever one row per question.  A
+    second namespace would have bought cache hits for thinking visitors at the
+    cost of a row whose reasoning markers the replay path cannot render -- it
+    would have drawn them as literal prose.  Refusing is the honest shape until
+    that path can build a disclosure.
     """
     if not isinstance(query, str):
         return ""

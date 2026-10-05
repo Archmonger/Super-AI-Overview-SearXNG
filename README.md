@@ -184,10 +184,11 @@ Two further suites import the plugin as a module, so they run inside the
 container where `searx`, `flask` and `flask_babel` exist:
 
 ```bash
-docker cp tests/python/unit.py     searxng:/tmp/unit.py
-docker cp tests/python/looptest.py searxng:/tmp/looptest.py
-docker cp ai_answers.py            searxng:/tmp/candidate.py
-for t in unit looptest; do
+docker cp tests/python/unit.py      searxng:/tmp/unit.py
+docker cp tests/python/looptest.py  searxng:/tmp/looptest.py
+docker cp tests/python/thinktest.py searxng:/tmp/thinktest.py
+docker cp ai_answers.py             searxng:/tmp/candidate.py
+for t in unit looptest thinktest; do
   docker exec -u searxng -e PYTHONPATH=/usr/local/searxng searxng \
     /usr/local/searxng/.venv/bin/python3 /tmp/$t.py /tmp/candidate.py
 done
@@ -200,6 +201,15 @@ because the loop once accumulated tool-call deltas into one dict while exporting
 a different one: the answer came back as zero bytes and litellm, Flask and the
 browser all reported success. Asserting on the wire is the only way that class of
 bug fails loudly.
+
+`thinktest.py` drives the thinking toggle through the real routes with a
+scripted upstream: the cache scrubber is checked against the markers the generator
+actually yields (recovered from the syntax tree, never hand-copied), the shared store
+is shown to refuse thinking answers on both doors, and a thinking-on visitor is shown
+not to be handed a row cached while thinking was off. It exists because the emitter
+and the scrubber once used two different marker vocabularies: the scrub matched
+nothing, chain-of-thought was stored verbatim and replayed as answer prose, and
+nothing rendered wrongly enough for any earlier layer to notice.
 
 Suites read the committed `ai_answers.py` by default, so a green run is a green
 run about what ships. `SXA_PLUGIN=/path/to/candidate.py` points them at a build
