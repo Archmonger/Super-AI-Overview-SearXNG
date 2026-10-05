@@ -23,7 +23,7 @@ const filter = process.argv[2] || '';
 const SUITES = [
     'mdinline', 'mdcoverage', 'sec', 'gaps', 'regress',
     'thought', 'copy', 'fuzzcopy', 'restore', 'scroll',
-    'stream', 'churn', 'cachee2e', 'cite', 'citecache',
+    'stream', 'churn', 'cachee2e', 'cite', 'citecache', 'research',
 ];
 
 function run(name) {

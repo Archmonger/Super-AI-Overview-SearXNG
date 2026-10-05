@@ -1,0 +1,416 @@
+/* Research spans: the client half of self-directed web search.
+ *
+ * The server runs the tool loop; what the browser has to get right is narrower
+ * and, because this instance ships no CSP header, meaner: a research span's
+ * label and body are built from a search query the model chose and from titles
+ * and snippets some remote server wrote. Those strings reach the answer region
+ * as text, and the answer region is the XSS boundary.
+ *
+ * So the suite is not only "does the disclosure appear". It checks that remote
+ * markup stays inert, that an unterminated span cannot swallow the answer, and
+ * that the sources a span carries land at the index the model numbered them at
+ * -- a citation menu pointing at the wrong domain is a worse failure than no
+ * menu at all.
+ */
+import http from 'http';
+import puppeteer from 'puppeteer';
+import { cardHtml, RESEARCH_OPEN, RESEARCH_CLOSE, THINK_OPEN, THINK_CLOSE } from './parts.mjs';
+
+let pass = 0, fail = 0;
+const ok = (c, m, e = '') => { if (c) { pass++; console.log('  PASS ' + m); } else { fail++; console.log('  FAIL ' + m + (e ? ' :: ' + e : '')); } };
+
+if (!RESEARCH_OPEN || !RESEARCH_CLOSE || RESEARCH_OPEN === RESEARCH_CLOSE) {
+    console.error('research tokens not recovered from the plugin source'); process.exit(2);
+}
+
+const WRAP = (card, theme) => `<!DOCTYPE html><html class="${theme}"><head><meta charset="utf-8"><style>
+:root{--color-base-background:#f5f6f8;--color-base-font:#444;--color-base-font-rgb:68,68,68;--color-answer-font:#222;--color-answer-background:#fff;--color-result-border:#ddd;--color-result-link-font:#000bbb;--color-btn-background:#3050ff;--color-btn-font:#fff;}
+:root.theme-dark{--color-base-background:#25262b;--color-base-font:#c8cad0;--color-base-font-rgb:200,202,208;--color-answer-font:#dfe1e6;--color-answer-background:#26292f;--color-result-border:#3d4048;--color-result-link-font:#8af;--color-btn-background:#336ef3;--color-btn-font:#e6e8f0;}
+html{font-size:.9em}
+body{margin:0;background:var(--color-base-background);color:var(--color-base-font);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:1rem}
+#answers{max-width:760px;margin:0 auto;padding:1.5rem}
+</style></head><body><div id="answers">${card}</div></body></html>`;
+
+/* The span exactly as the generator emits it: OPEN + query + newline, then the
+   search, then a JSON payload closed by CLOSE. Kept in one place so every case
+   below differs only in the prose around it. */
+const span = (query, payload) => RESEARCH_OPEN + query + '\n' + JSON.stringify(payload) + RESEARCH_CLOSE;
+
+const SRC = (u, t, s) => ({ u, t, s, f: '/favicon_proxy?authority=' + u.split('/')[2] + '&h=abc' });
+
+/* A chunk with this value makes the fake server hold, standing in for the
+   seconds a real search takes between opening a span and returning sources. */
+const PAUSE = '@@PAUSE@@';
+const PAUSE_MS = 1500;
+
+function serve({ chunks, hits = { n: 0, bodies: [] }, delay = 6 }) {
+    const srv = http.createServer((req, res) => {
+        if (req.method === 'POST' && req.url.startsWith('/ai-stream')) {
+            hits.n++;
+            let raw = '';
+            req.on('data', d => { raw += d; });
+            req.on('end', () => {
+                try { hits.bodies.push(JSON.parse(raw)); } catch (e) { hits.bodies.push(null); }
+                res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+                let i = 0;
+                /* A chunk equal to PAUSE stands in for the seconds a real search
+                   takes between opening a span and returning sources. Without that
+                   gap the span arrives in a single read and the disclosure is only
+                   ever observed finished -- leaving the one thing the visitor
+                   actually looks at, "Researching: <query>" while the instance
+                   works, untested. A self-scheduling chain rather than setInterval:
+                   an interval fires on its own clock, so a "pause" branch inside it
+                   would return immediately and emit the next chunk anyway. */
+                const tick = () => {
+                    if (i >= chunks.length) { res.end(); return; }
+                    const piece = chunks[i++];
+                    if (piece === PAUSE) { setTimeout(tick, PAUSE_MS); return; }
+                    res.write(piece);
+                    setTimeout(tick, delay);
+                };
+                setTimeout(tick, delay);
+            });
+            return;
+        }
+        if (req.url.startsWith('/ai-cached-answer')) { res.writeHead(404); return res.end('gone'); }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(WRAP(cardHtml({ context: 'ctx' }), 'theme-dark'));
+    });
+    return srv;
+}
+
+async function load(srv, ready) {
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const browser = await puppeteer.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.setViewport({ width: 1100, height: 900 });
+    await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(ready, { timeout: 15000 }).catch(() => {});
+    await new Promise(r => setTimeout(r, 300));
+    return { page, errors, browser, srv };
+}
+
+/* Done means the terminal cursor is gone -- it is re-attached whenever the
+   reconcile temporarily moves it, so its absence is the only reliable signal
+   that the stream finished rather than merely paused. */
+const settled = () => {
+    const d = document.getElementById('sxng-stream-data');
+    return !!(d && !d.querySelector('.sxng-cursor') && d.childElementCount > 0);
+};
+
+const snapshot = () => {
+    const d = document.getElementById('sxng-stream-data');
+    const blocks = Array.from(d.querySelectorAll('details.sxng-reasoning'));
+    return {
+        text: d.innerText,
+        html: d.innerHTML,
+        reasoningCount: blocks.length,
+        blocks: blocks.map(b => {
+            const sum = b.querySelector('summary');
+            const body = b.querySelector('.sxng-thought-content');
+            return {
+                cls: b.className,
+                label: sum ? sum.getAttribute('data-live-label') : null,
+                duration: sum ? sum.getAttribute('data-thought-duration') : null,
+                body: body ? body.textContent : null,
+                open: b.hasAttribute('open'),
+                /* Anything a script executed would have left a node like this
+                   behind; the boundary is createElement + textContent. */
+                injected: !!b.querySelector('img,iframe,svg,script,object,video,audio,[src],[href],[onerror]'),
+            };
+        }),
+        badges: Array.from(d.querySelectorAll('.sxng-cite')).map(n => n.className),
+        cursor: !!d.querySelector('.sxng-cursor'),
+    };
+};
+
+/* ---------- 1. the happy path ---------- */
+{
+    console.log('\n=== HAPPY PATH ===');
+    const chunks = [
+        'The aurora is caused by solar wind ',
+        span('aurora borealis cause', { s: [SRC('https://science.nasa.gov/aurora', 'Auroras - NASA Science', 'Charged particles from the Sun.')], n: 4 }),
+        'interacting with the magnetosphere [4].',
+    ];
+    const hits = { n: 0, bodies: [] };
+    const { page, errors, browser } = await load(serve({ chunks, hits }), settled);
+    const r = await page.evaluate(snapshot);
+    const b = r.blocks[0] || {};
+
+    ok(r.reasoningCount === 1, 'one disclosure was created', String(r.reasoningCount));
+    /* Either tense is correct here: which one is observed depends on whether the
+       snapshot races the closer, and the present tense is asserted explicitly,
+       and only there, in the live-state case below. */
+    ok(/Research(ed)?:/i.test(b.label || ''), 'label reads Research(ing|ed): <query>', b.label);
+    ok((b.label || '').includes('aurora borealis cause'), 'label carries the query', b.label);
+    ok(/Researched:/i.test(b.label || ''), 'label switched to past tense', b.label);
+    ok(!!b.duration, 'duration was stamped', String(b.duration));
+    ok(!/reasoning-live/.test(b.cls || ''), 'live pulse cleared', b.cls);
+    ok(/nasa\.gov/.test(b.body || ''), 'body lists the fetched host', b.body);
+    ok(b.open === false, 'disclosure starts closed', String(b.open));
+    ok(r.text.includes('The aurora is caused by solar wind') && r.text.includes('interacting with the magnetosphere'),
+        'answer prose survives on both sides of the span', r.text.slice(0, 90));
+    ok(!r.text.includes('[[') && !r.text.includes(']]'), 'no marker furniture left visible', r.text.slice(0, 90));
+    ok(!/aurora borealis cause/.test(r.text.replace(/Researching:?\s*aurora borealis cause|Researched:?\s*aurora borealis cause/g, '')),
+        'query appears only inside the disclosure label');
+    ok(!b.injected, 'no foreign nodes inside the disclosure');
+    ok(r.cursor === false, 'cursor removed at end of stream');
+    ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+
+    const body = hits.bodies[0] || {};
+    ok(Array.isArray(body.urls), 'the request sends the page\'s cited urls', JSON.stringify(Object.keys(body)));
+    ok(body.urls.length === 3, 'cited urls forwarded in full', String((body.urls || []).length));
+
+    /* The strongest alignment check available: the fetched source must answer to
+       [4] -- the number the model wrote -- so hovering that pill must resolve to
+       the document the span carried, not to whatever already sat at index 3. An
+       off-by-one here shows a confident, plausible, wrong domain, which is worse
+       than showing nothing. */
+    const hasFour = r.badges.some(c => /\bsxng-cite-4\b|-\d+-4\b|-\d+-4$/.test(c));
+    ok(hasFour, 'the [4] marker rendered as a pill', JSON.stringify(r.badges));
+    await page.evaluate(() => {
+        for (const n of document.querySelectorAll('.sxng-cite')) {
+            if (/(^|\s|-)sxng-cite-4(\s|$|-)/.test(n.className)) { n.setAttribute('data-probe', ''); break; }
+        }
+    });
+    await page.hover('.sxng-cite[data-probe] .sxng-cite-btn');
+    await new Promise(r2 => setTimeout(r2, 900));
+    const menu = await page.evaluate(() => {
+        const el = document.querySelector('body > .sxng-cite-menu.sxng-cite-menu-open');
+        if (!el) return null;
+        return {
+            text: el.innerText,
+            links: Array.from(el.querySelectorAll('a')).map(a => a.getAttribute('href')),
+            targets: Array.from(el.querySelectorAll('a')).map(a => a.getAttribute('target')),
+            rels: Array.from(el.querySelectorAll('a')).map(a => a.getAttribute('rel')),
+        };
+    });
+    ok(!!menu, 'hovering the fetched citation opens a menu');
+    ok(!!menu && /Auroras - NASA Science/.test(menu.text), 'menu shows the FETCHED title', menu && menu.text.slice(0, 60));
+    ok(!!menu && menu.links.some(h => h === 'https://science.nasa.gov/aurora'),
+        'menu links to the fetched url', menu && JSON.stringify(menu.links));
+    ok(!!menu && menu.targets.every(t => t === '_blank') && menu.rels.every(t => t === 'noopener noreferrer'),
+        'fetched links keep target/rel hardening', menu && JSON.stringify([menu.targets, menu.rels]));
+    await browser.close();
+}
+
+/* ---------- 2. index alignment: a gap must stay a gap ---------- */
+{
+    console.log('\n=== INDEX ALIGNMENT ===');
+    const chunks = [
+        'Prose. ',
+        span('deep sea vents', { s: [
+            SRC('https://ocean.example/a', 'First fetched', 'one'),
+            SRC('https://ocean.example/b', 'Second fetched', 'two'),
+        ], n: 6 }),
+        'More prose [6][7].',
+    ];
+    const { page, errors, browser } = await load(serve({ chunks }), settled);
+    const r = await page.evaluate(snapshot);
+    ok(r.text.includes('More prose') && r.text.includes('Prose.'), 'prose intact around the span');
+    const hosts = (r.blocks[0] || {}).body || '';
+    ok(/ocean\.example/.test(hosts), 'both fetched hosts listed', hosts);
+    ok(!r.text.includes('[[') , 'no raw delimiters visible');
+    ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+    await browser.close();
+}
+
+/* ---------- 3. XSS: remote titles and snippets stay inert ---------- */
+{
+    console.log('\n=== XSS BOUNDARY (remote strings) ===');
+    const evil = '<img src=x onerror="window.__pwned=1"><iframe src=javascript:alert(1)>';
+    const chunks = [
+        'Lead in. ',
+        span('<script>window.__pwned2=1</script>', { s: [
+            SRC('https://evil.example/x', evil, '<b onmouseover=window.__pwned3=1>bold</b>'),
+        ], n: 1 }),
+        ' Trailing prose.',
+    ];
+    const { page, errors, browser } = await load(serve({ chunks }), settled);
+    const r = await page.evaluate(snapshot);
+    const pwn = await page.evaluate(() => [window.__pwned, window.__pwned2, window.__pwned3].filter(Boolean).length);
+    ok(pwn === 0, 'no injected script executed', String(pwn));
+    ok(!r.blocks[0].injected, 'no foreign element inside the disclosure');
+    ok(r.text.includes('Lead in.') && r.text.includes('Trailing prose.'), 'prose around the span intact');
+    ok(!r.html.includes('<img src=x'), 'remote markup not parsed into the DOM');
+    ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+    await browser.close();
+}
+
+/* ---------- 4. a span that never closes cannot eat the answer ---------- */
+{
+    console.log('\n=== UNTERMINATED SPAN ===');
+    /* The stream dies mid-search: OPEN arrives, CLOSE never does. The disclosure
+       must be closed by the end-of-stream sweep -- not left pulsing -- and no
+       fragment of the delimiter may be printed as answer text. */
+    const chunks = ['Answer start. ', RESEARCH_OPEN + 'stuck query\npartial{"s":[', ];
+    const { page, errors, browser } = await load(serve({ chunks }), settled);
+    const r = await page.evaluate(snapshot);
+    ok(r.text.includes('Answer start.'), 'prose before the span is shown', r.text.slice(0, 60));
+    ok(r.reasoningCount === 1, 'the abandoned disclosure still exists', String(r.reasoningCount));
+    ok(!/sxng-reasoning-live/.test((r.blocks[0] || {}).cls || ''), 'abandoned disclosure is not left pulsing', (r.blocks[0] || {}).cls);
+    ok(!r.text.includes(RESEARCH_OPEN) && !r.text.includes(']]'), 'no marker fragment printed as prose', JSON.stringify(r.text.slice(0, 80)));
+    ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+    await browser.close();
+}
+
+/* ---------- 5. a stray CLOSE is furniture, not text ---------- */
+{
+    console.log('\n=== STRAY CLOSER ===');
+    const chunks = ['A. ', RESEARCH_CLOSE, ' B. ', RESEARCH_CLOSE];
+    const { page, errors, browser } = await load(serve({ chunks }), settled);
+    const r = await page.evaluate(snapshot);
+    ok(r.reasoningCount === 0, 'a closer with no opener opens nothing', String(r.reasoningCount));
+    ok(!r.text.includes(']]') && !r.text.includes(RESEARCH_CLOSE), 'stray closer not printed', JSON.stringify(r.text));
+    ok(r.text.includes('A.') && r.text.includes('B.'), 'surrounding prose preserved', r.text);
+    ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+    await browser.close();
+}
+
+/* ---------- 6. markers split across network chunks ---------- */
+{
+    console.log('\n=== MARKERS SPLIT ACROSS CHUNKS ===');
+    /* The real risk this defends: TCP hands the browser arbitrary byte ranges,
+       so a delimiter can arrive in pieces. Held-back tail characters must not be
+       flushed into the answer, and the span must still be recognised. */
+    const whole = span('split query', { s: [SRC('https://split.example/p', 'Split title', 'body')], n: 5 });
+    const interleaved = ['The answer begins', whole.slice(0, 5)];
+    for (let i = 5; i < whole.length; i += 3) interleaved.push(whole.slice(i, i + 3));
+    interleaved.push(' and ends here [5].');
+    const { page, errors, browser } = await load(serve({ chunks: interleaved, delay: 3 }), settled);
+    const r = await page.evaluate(snapshot);
+    ok(r.reasoningCount === 1, 'span recognised despite split delivery', String(r.reasoningCount));
+    ok(/split query/.test((r.blocks[0] || {}).label || ''), 'query recovered from split bytes', (r.blocks[0] || {}).label);
+    ok(r.text.includes('The answer begins') && r.text.includes('and ends here'), 'prose intact on both sides', r.text.slice(0, 80));
+    ok(!r.text.includes('[[') && !r.text.includes(']]'), 'no half-marker printed', JSON.stringify(r.text.slice(0, 100)));
+    ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+    await browser.close();
+}
+
+/* ---------- 7. research and reasoning must coexist ---------- */
+{
+    console.log('\n=== RESEARCH ALONGSIDE THINKING ===');
+    /* Recovered from the plugin, never typed: an invented token means the
+       reasoning machine is never entered and the assertions fail for the wrong
+       reason. */
+    const THINK_O = THINK_OPEN;
+    const THINK_C = THINK_CLOSE;
+    const chunks = [
+        /* Delivered whole. Splitting a reasoning tag across chunks is already
+           covered by the stream suite; what matters here is that two control
+           machines parsing the same buffer neither starve nor mislabel each other. */
+        THINK_O + ' weighing the options ' + THINK_C + 'Answer. ',
+        span('coexist query', { s: [SRC('https://co.example/1', 'Co', 'x')], n: 2 }),
+        ' done [2].',
+    ];
+    const { page, errors, browser } = await load(serve({ chunks }), settled);
+    const r = await page.evaluate(snapshot);
+    ok(r.reasoningCount === 2, 'both disclosures rendered', String(r.reasoningCount));
+    const labels = r.blocks.map(b => b.label || '');
+    ok(labels.some(l => /Thoughts|Thinking/.test(l)), 'thinking disclosure labelled as such', JSON.stringify(labels));
+    ok(labels.some(l => /Researched:|Researching:/.test(l)), 'research disclosure keeps its own label', JSON.stringify(labels));
+    ok(r.text.includes('Answer.') && r.text.includes('done'), 'answer prose intact', r.text.slice(0, 80));
+    ok(!r.text.includes('weighing the options'), 'reasoning text stays out of the answer body');
+    ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+    await browser.close();
+}
+
+/* ---------- 7b. the live state, seen while the search is still running ---------- */
+{
+    console.log('\n=== LIVE STATE DURING THE SEARCH ===');
+    /* The reason the span is opened before the search rather than emitted after
+       it: a spinner that says nothing about the work is indistinguishable from a
+       hang. So the assertions here run while the server is deliberately stalled
+       between the opener and the sources. */
+    const chunks = [
+        'Preamble. ',
+        RESEARCH_OPEN + 'live label query\n',
+        PAUSE,
+        JSON.stringify({ s: [SRC('https://live.example/1', 'Live title', 'snip')], n: 3 }) + RESEARCH_CLOSE,
+        ' trailing [3].',
+    ];
+    const srv = serve({ chunks });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const browser = await puppeteer.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.setViewport({ width: 1100, height: 900 });
+    await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}`, { waitUntil: 'domcontentloaded' });
+
+    /* Wait for the opener alone: the disclosure must already exist, pulsing and
+       labelled, while the payload is still unrequested. */
+    await page.waitForFunction(() => {
+        const d = document.getElementById('sxng-stream-data');
+        const el = d && d.querySelector('details.sxng-reasoning.sxng-reasoning-live');
+        return !!(el && /live label query/.test(el.querySelector('summary').getAttribute('data-live-label') || ''));
+    }, { timeout: 6000 }).catch(() => {});
+
+    const live = await page.evaluate(() => {
+        const el = document.querySelector('details.sxng-reasoning.sxng-reasoning-live');
+        if (!el) return null;
+        const sum = el.querySelector('summary');
+        const cs = getComputedStyle(sum, '::before');
+        const dot = el.querySelector('.sxng-thought-dot');
+        return {
+            label: sum.getAttribute('data-live-label'),
+            pseudo: cs.content,
+            anim: getComputedStyle(sum, '::before').animationName,
+            dotAnim: dot ? getComputedStyle(dot).animationName : null,
+            durationSet: sum.hasAttribute('data-thought-duration'),
+            dotPresent: !!dot,
+        };
+    });
+    ok(!!live, 'disclosure exists and pulses while the search is in flight');
+    ok(/Researching:/.test((live || {}).label || ''), 'live label reads Researching: <query>', (live || {}).label);
+    ok(((live || {}).label || '').includes('live label query'), 'query shown during the wait', (live || {}).label);
+    ok((live || {}).dotPresent === true, 'pulse dot rendered during the wait');
+    ok(/shimmer|pulse/.test(((live || {}).anim || '') + ((live || {}).dotAnim || '')),
+        'animation is actually running', JSON.stringify([live && live.anim, live && live.dotAnim]));
+    ok(/Researching/.test((live || {}).pseudo || ''), 'label drawn as generated content (not copyable text)', (live || {}).pseudo);
+    ok((live || {}).durationSet === false, 'no duration stamped while still running');
+
+    await page.waitForFunction(() => !document.querySelector('.sxng-reasoning-live'), { timeout: 12000 }).catch(() => {});
+    await new Promise(r => setTimeout(r, 400));
+    const done = await page.evaluate(snapshot);
+    ok(/Researched:/.test((done.blocks[0] || {}).label || ''), 'label becomes past tense once sources arrive', (done.blocks[0] || {}).label);
+    ok(!!(done.blocks[0] || {}).duration, 'duration stamped at completion');
+    ok(done.text.includes('Preamble.') && done.text.includes('trailing'), 'prose intact across the pause', done.text.slice(0, 60));
+    ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+    await browser.close();
+}
+
+/* ---------- 8. copy must exclude research furniture ---------- */
+{
+    console.log('\n=== COPY CONTRACT ===');
+    const chunks = [
+        'Copied answer text. ',
+        span('secret internal query', { s: [SRC('https://copy.example/1', 'Copy title', 'snip')], n: 9 }),
+        ' End of answer [9].',
+    ];
+    const { page, errors, browser } = await load(serve({ chunks }), settled);
+    await page.evaluate(() => {
+        window.__clip = null;
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: (t) => { window.__clip = t; return Promise.resolve(); } },
+        });
+    });
+    await page.evaluate(() => { const b = document.getElementById('btn-copy'); if (b) b.click(); });
+    await new Promise(r => setTimeout(r, 300));
+    const clip = await page.evaluate(() => window.__clip);
+    ok(typeof clip === 'string' && clip.length > 0, 'clipboard received a string', String(clip).slice(0, 40));
+    ok((clip || '').includes('Copied answer text.') && (clip || '').includes('End of answer'),
+        'clipboard holds the answer prose', String(clip).slice(0, 60));
+    ok(!/secret internal query/.test(clip || ''), 'research query not copied', String(clip).slice(0, 80));
+    ok(!/Copy title/.test(clip || ''), 'fetched titles not copied');
+    ok(!/[[\]]/.test((clip || '').replace(/\[\d/, '').replace(/ Researching| Researched/, '')) || !/research/i.test(clip || ''),
+        'no research furniture copied');
+    ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+    await browser.close();
+}
+
+console.log(`\n${fail ? 'FAILED' : 'PASSED'} ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

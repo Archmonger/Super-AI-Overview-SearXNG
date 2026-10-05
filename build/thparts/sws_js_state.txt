@@ -1,0 +1,228 @@
+            /* ---- research span state, and the machine that consumes them ----
+               Declared next to the reasoning state for the same reason the reasoning
+               machine is where it is: everything here parses one shared streamBuffer.
+
+               It is a function called from two places rather than inline code in one,
+               and that is the whole lesson of this region. Both machines scan the same
+               buffer for their own delimiters; whichever runs first consumes text up to
+               its marker, so with a fixed order each one occasionally swallows the
+               other's block -- a thinking disclosure that never appears, or a research
+               span printed as answer prose. Neither failure is visible in a test that
+               only ever feeds one machine at a time. Calling both machines in both
+               orders, with each deferring to whichever marker comes first, is what
+               makes them composable. */
+            let isResearching = false, researchEl = null, researchBody = null, researchRaw = '';
+
+            /* Length of the trailing run that could still grow into a delimiter. A
+               network chunk boundary falls wherever the kernel likes, so the browser
+               routinely sees "The answer begins" + "[[sxng" + "_research]]": without
+               this the half-token looks like ordinary text, gets flushed into the
+               answer, and the marker that follows never matches anything. Same
+               discipline the reasoning machine applies to its own tag. */
+            function rsxPartialTail(s) {
+                if (!s) return 0;
+                const max = Math.min(RSX_OPEN.length - 1, RSX_CLOSE.length - 1, s.length);
+                for (let k = max; k > 0; k--) {
+                    const tail = s.substring(s.length - k);
+                    if (RSX_OPEN.startsWith(tail) || RSX_CLOSE.startsWith(tail)) return k;
+                }
+                return 0;
+            }
+
+            /* Mirror the query into the label while the span is open. The generator
+               emits the opener and the query together and then leaves to search, so
+               without this the disclosure reads a bare "Researching" for the whole
+               wait -- indistinguishable from a hang, which defeats the reason the span
+               opens before the search instead of after it. */
+            function rsxMirrorLabel(raw) {
+                if (!researchEl) return;
+                const nl = raw.indexOf('\n');
+                const q = (nl === -1 ? raw : raw.substring(0, nl)).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
+                const sum = researchEl.querySelector('summary');
+                if (sum) sum.setAttribute('data-live-label', q ? ('Researching: ' + q) : 'Researching');
+            }
+
+            /* Close a research span: label it, and adopt the sources it carried.
+               Called only from the closer tag. The stream-end sweep closes an
+               unterminated span without calling this, which is the right outcome --
+               sources that never arrived must not be invented. */
+            function finishResearch(raw) {
+                if (!researchEl) return;
+                const nl = raw.indexOf('\n');
+                const query = (nl === -1 ? raw : raw.substring(0, nl)).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
+                let payload = null;
+                try {
+                    payload = JSON.parse(nl === -1 ? '' : raw.substring(nl + 1));
+                } catch (e) {
+                    payload = null;
+                }
+                const list = payload && Array.isArray(payload.s) ? payload.s : [];
+                const start = (payload && typeof payload.n === 'number' && payload.n > 0)
+                    ? payload.n : (sources.length + 1);
+
+                /* Aligned by index rather than appended: the number the model wrote is
+                   the only thing tying a marker to a row, so a gap has to stay a gap
+                   here too instead of shifting every later citation onto the wrong
+                   domain. Bounded because start comes from the server's own numbering. */
+                if (start - 1 > sources.length) {
+                    while (sources.length < start - 1 && sources.length < 500) {
+                        sources.push(null);
+                        urls.push('');
+                    }
+                }
+
+                let adopted = 0;
+                for (const row of list.slice(0, 50)) {
+                    if (!row || typeof row !== 'object' || typeof row.u !== 'string') continue;
+                    /* Same scheme the markdown renderer applies to links: a searched
+                       page's URL is remote input, and javascript: or data: would
+                       otherwise reach the citation menu as a clickable href. */
+                    if (!/^(?:https?:\/\/)[^\s"'<>]+$/i.test(row.u)) continue;
+                    if (typeof row.t !== 'string') row.t = '';
+                    if (typeof row.s !== 'string') row.s = '';
+                    if (typeof row.f !== 'string') row.f = '';
+                    sources.push(row);
+                    urls.push(row.u);
+                    adopted++;
+                }
+
+                /* textContent, never innerHTML: this is the XSS boundary. Titles and
+                   snippets are whatever a remote server published, and the instance
+                   sends no CSP header, so there is no second line of defence. */
+                const hosts = [];
+                for (const row of list.slice(0, 6)) {
+                    if (!row || typeof row.u !== 'string') continue;
+                    const hm = /^https?:\/\/([^/]+)/i.exec(row.u);
+                    if (hm && hosts.indexOf(hm[1]) === -1) hosts.push(hm[1]);
+                }
+                if (researchBody) {
+                    researchBody.textContent = adopted
+                        ? ('Added ' + adopted + ' source' + (adopted === 1 ? '' : 's')
+                           + (hosts.length ? (': ' + hosts.join(', ')) : ''))
+                        : 'No usable results';
+                }
+                const sum = researchEl.querySelector('summary');
+                /* Stamp the duration and clear the live class first, then write the
+                   label. The order is the fix: rendering is scheduled with
+                   requestAnimationFrame, so the stream-end sweep can reach this
+                   disclosure before this function does -- and endReasoning returns
+                   early once the live class is gone, which would otherwise leave the
+                   label at whatever the sweep last wrote. Writing the label last,
+                   unconditionally, is correct whichever of the two ran first, and
+                   data-final-label is set before the call so a later sweep repeats the
+                   same text rather than falling back to "Thoughts". */
+                endReasoning(researchEl);
+                if (sum) {
+                    const past = query ? ('Researched: ' + query) : 'Researched';
+                    sum.setAttribute('data-final-label', past);
+                    sum.setAttribute('data-live-label', past);
+                }
+            }
+
+            /* The scanner. Every branch either removes a whole marker or leaves behind
+               strictly less than one marker's worth of tail, so the loop always
+               terminates. */
+            function consumeResearchSpans() {
+                while (true) {
+                    /* Hold a delimiter that straddles a chunk boundary, so a half
+                       token is never mistaken for prose by either machine. */
+                    const holdNow = rsxPartialTail(streamBuffer);
+                    if (holdNow && !isResearching) return;
+
+                    const rOpen = streamBuffer.indexOf(RSX_OPEN);
+                    const rClose = streamBuffer.indexOf(RSX_CLOSE);
+                    if (rOpen === -1 && rClose === -1) {
+                        /* Inside an open span with no marker left: the body still has to
+                           come out of the buffer, or the query never reaches the label
+                           and the visitor stares at a bare "Researching" for the whole
+                           search -- the exact failure the span exists to prevent. */
+                        if (isResearching) {
+                            const tail = rsxPartialTail(streamBuffer);
+                            researchRaw += streamBuffer.substring(0, streamBuffer.length - tail);
+                            streamBuffer = streamBuffer.substring(streamBuffer.length - tail);
+                            rsxMirrorLabel(researchRaw);
+                        }
+                        return;
+                    }
+
+                    /* Defer when the reasoning machine's next marker precedes ours: it
+                       owns that text, and consuming it here would delete a thinking
+                       block that was still waiting to be rendered. */
+                    const thinkNeedle = isThinking ? __T_CLOSE__ : __T_OPEN__;
+                    const tIdx = streamBuffer.indexOf(thinkNeedle);
+                    if (tIdx !== -1) {
+                        const rIdx = rOpen !== -1 ? rOpen : rClose;
+                        if (tIdx < rIdx) return;
+                    }
+
+                    if (!isResearching) {
+                        if (rOpen === -1 || (rClose !== -1 && rClose < rOpen)) {
+                            /* A close with no open is a truncated or forged stream. Drop
+                               the furniture; never let it read as answer text. */
+                            streamBuffer = streamBuffer.replace(RSX_CLOSE, '');
+                            continue;
+                        }
+                        const pre = streamBuffer.substring(0, rOpen);
+                        if (pre) {
+                            if (!started) {
+                                const trimmed = pre.replace(/^[\s.,;:!?]+/, '');
+                                if (trimmed || collectedResponse.trim()) {
+                                    if (cursor && !cursor.isConnected) data.appendChild(cursor);
+                                    started = true;
+                                }
+                            }
+                            if (started) {
+                                buffer += pre;
+                                flushBuffer(false);
+                            }
+                            collectedResponse += pre;
+                        }
+                        isResearching = true;
+                        researchRaw = '';
+                        /* Built entirely with createElement + textContent, because a
+                           model-chosen query and remote titles are both untrusted and
+                           this page has no CSP to fall back on. */
+                        researchEl = document.createElement('details');
+                        researchEl.className = 'sxng-reasoning sxng-reasoning-live';
+                        const rsxSummary = document.createElement('summary');
+                        rsxSummary.setAttribute('data-live-label', 'Researching');
+                        const rsxDot = document.createElement('span');
+                        rsxDot.className = 'sxng-thought-dot';
+                        rsxDot.setAttribute('aria-hidden', 'true');
+                        const rsxChev = document.createElement('span');
+                        rsxChev.className = 'sxng-thought-chev';
+                        rsxChev.setAttribute('aria-hidden', 'true');
+                        rsxSummary.appendChild(rsxDot);
+                        rsxSummary.appendChild(rsxChev);
+                        researchEl.appendChild(rsxSummary);
+                        researchBody = document.createElement('div');
+                        researchBody.className = 'sxng-thought-content';
+                        researchBody.dataset.thoughtStart = String(Date.now());
+                        researchEl.appendChild(researchBody);
+                        (cursor ? cursor.before(researchEl) : data.appendChild(researchEl));
+                        streamBuffer = streamBuffer.substring(rOpen + RSX_OPEN.length);
+                        rsxMirrorLabel('');
+                        continue;
+                    }
+
+                    if (rClose !== -1 && (rOpen === -1 || rClose < rOpen)) {
+                        researchRaw += streamBuffer.substring(0, rClose);
+                        streamBuffer = streamBuffer.substring(rClose + RSX_CLOSE.length);
+                        const finished = researchRaw;
+                        researchRaw = '';
+                        isResearching = false;
+                        finishResearch(finished);
+                        researchEl = null;
+                        researchBody = null;
+                        continue;
+                    }
+
+                    /* Inside the span, no close yet: take everything but a trailing
+                       fragment that could still grow into the closer. */
+                    const hold = rsxPartialTail(streamBuffer);
+                    researchRaw += streamBuffer.substring(0, streamBuffer.length - hold);
+                    streamBuffer = streamBuffer.substring(streamBuffer.length - hold);
+                    rsxMirrorLabel(researchRaw);
+                    return;
+                }
+            }

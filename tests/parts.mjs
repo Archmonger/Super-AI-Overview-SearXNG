@@ -1,9 +1,6 @@
 import fs from 'fs';
-/* Which artifact to grade. Defaults to the committed ai_answers.py at the repo
-   root -- the file the container actually runs. Override with SXA_PLUGIN to test
-   a candidate build before promoting it. */
-const PLUGIN_PATH = process.env.SXA_PLUGIN
-    || new URL('../ai_answers.py', import.meta.url).pathname;
+import vm from 'node:vm';
+const PLUGIN_PATH = process.env.SXA_PLUGIN || new URL('../ai_answers.py', import.meta.url).pathname;
 const src = fs.readFileSync(PLUGIN_PATH, 'utf8');
 export function pyStr(marker, closer = "\n'''") {
     const a = src.indexOf(marker); if (a < 0) throw new Error('missing ' + marker);
@@ -15,6 +12,28 @@ export const ICSS = pyStr("INTERACTIVE_CSS = '''");
 export const IHTML = pyStr("INTERACTIVE_HTML = '''");
 export const IJS = pyStr("INTERACTIVE_JS = r'''");
 export const TPL = pyStr('FRONTEND_JS_TEMPLATE = r"""', '\n"""');
+
+/* The research span delimiters, recovered from the plugin's own constants rather
+   than retyped here. These are built in Python by concatenation precisely so the
+   literal never appears as one token, and a suite that spelled them out would
+   both duplicate the definition and drift the moment the server changes them. */
+const tok = (name) => {
+    const m = new RegExp(name + String.raw`\s*=\s*'\[\[' \+ '([^']+)' \+ '\]\]'`).exec(src);
+    if (!m) throw new Error('missing ' + name);
+    return '[[' + m[1] + ']]';
+};
+export const RESEARCH_OPEN = tok('RESEARCH_OPEN_TOKEN');
+export const RESEARCH_CLOSE = tok('RESEARCH_CLOSE_TOKEN');
+
+/* The reasoning markers the reader looks for, recovered the same way rather than
+   hardcoded. A suite that types them is testing its own memory: if the plugin's
+   token ever differs from the test's, the reasoning machine is simply never
+   entered, and every reasoning assertion then fails as a mystery instead of as a
+   visible mismatch. */
+const thinkM = /const openIdx = streamBuffer\.indexOf\('([^']+)'\);\s*\n\s*const closeIdx = streamBuffer\.indexOf\('([^']+)'\);/.exec(src);
+if (!thinkM) throw new Error('missing reasoning markers');
+export const THINK_OPEN = thinkM[1];
+export const THINK_CLOSE = thinkM[2];
 /* Defaults mirror what post_search actually injects: urls is a list of plain
    strings, sources a parallel list of {u,t,s,f}. Passing objects here used to
    make citations render "[object Object]" while the assertions still passed,
@@ -44,12 +63,27 @@ export function cardHtml({ collapsed = true, context = '', q = 'capital cities',
         .replace('__JS_URLS__', safeJson(urls))
         .replace('__JS_SOURCES__', safeJson(sources)).replace('__B64_CONTEXT__', safeJson(b64))
         .replace('__TK__', safeJson(tk)).replace('__SCRIPT_ROOT__', safeJson(root))
+        .replace('__RESEARCH_OPEN__', safeJson(RESEARCH_OPEN))
+        .replace('__RESEARCH_CLOSE__', safeJson(RESEARCH_CLOSE))
         .replace('__CITATION_HELPER_JS__', HELPER).replace('__HIDE_NATIVE_JS__', '')
         .replace('__INTERACTIVE_JS_INIT__', IJS)
         .replace('__STREAM_FN_SIG__', 'async function startStream(overrideQ = null, prevAnswer = null, auxContext = null)')
         .replace('__STREAM_Q__', 'overrideQ || q_init').replace('__STREAM_BODY__', ', prev_answer: prevAnswer')
         .replace('__INTERACTIVE_JS_COMPLETE__', "footer.style.display = 'flex';");
-    return raw.replace(/\{\{/g, '\u0001').replace(/\}\}/g, '\u0002').split('{interactive_css}').join(ICSS)
+    const js = raw.replace(/\{\{/g, '\u0001').replace(/\}\}/g, '\u0002').split('{interactive_css}').join(ICSS)
         .split('{interactive_html}').join(IHTML).split('{collapsed_class}').join(collapsed ? 'sxng-collapsed' : '')
         .split('{js_code}').join(JS).replace(/\u0001/g, '{').replace(/\u0002/g, '}');
+    /* Compile before anyone can assert against it. A placeholder injected into
+       the widget's script in the wrong shape -- a quoted token inside quotes, say
+       -- is a SyntaxError that kills the whole script tag, so every element a
+       suite then looks for is simply absent and each one reads as its own small
+       failure instead of the single real defect. Parsing the assembled script
+       here turns that into one loud error naming the cause, in every suite,
+       before a browser is launched. */
+    const script = /<script>([\s\S]*?)<\/script>/.exec(js);
+    if (script) {
+        try { new vm.Script(script[1], { filename: 'injected-widget.js' }); }
+        catch (e) { throw new Error('assembled widget script does not parse: ' + e.message); }
+    }
+    return js;
 }

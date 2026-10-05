@@ -53,6 +53,420 @@ def _get_streaming_connection(url: str):
 
 
 
+# ---------------------------------------------------------------------------
+# Self-directed web search
+#
+# When the answer is thin the model may ask to search, and we run that search
+# through SearXNG itself rather than a third-party API: the engines, their
+# rate limits, the preferences the visitor actually chose, and the result
+# normalisation are already here, and routing "look this up" back out to the
+# open web through a separate vendor would make the plugin the only reason the
+# instance has an account with them.
+#
+# Tool calling is native or nothing. A model that was never trained to emit
+# structured tool requests will happily *role-play* one -- an emulated block is
+# indistinguishable from a real request, so it would be parsed, and a bogus
+# "answer" would be built on results nobody asked for. So the feature is gated
+# on a probe against the configured endpoint (see _tool_support) and stays off
+# when that probe does not come back with a real tool_calls finish.
+# ---------------------------------------------------------------------------
+
+WEB_SEARCH_TOOL_NAME = 'web_search'
+
+# Delimiters of a server-authored control span inside the answer stream. Built
+# by concatenation, and matched by these same names on both sides, because a
+# literal typed twice in two languages is a literal that drifts.
+RESEARCH_OPEN_TOKEN = '[[' + 'sxng_research' + ']]'
+RESEARCH_CLOSE_TOKEN = '[[' + '/sxng_research' + ']]'
+_RESEARCH_SPAN_RE = re.compile(
+    re.escape(RESEARCH_OPEN_TOKEN) + r'.*?' + re.escape(RESEARCH_CLOSE_TOKEN),
+    re.DOTALL,
+)
+
+# Containment, not tidiness. This loop runs inside the streaming generator, and
+# granian serves the response from one of a handful of blocking threads: a
+# model that keeps asking to search, or an engine that stalls, pins a worker for
+# as long as it is allowed to. The round cap and the wall-clock budget are what
+# make that bounded; the numbers are generous because the honest failure mode of
+# cutting a search short is a worse answer, not an error.
+WEB_SEARCH_BUDGET_SEC = 25.0
+WEB_SEARCH_MAX_ROUNDS_DEFAULT = 2
+WEB_SEARCH_MAX_ROUNDS_CAP = 6
+WEB_SEARCH_QUERY_CHARS = 200
+WEB_SEARCH_RESULTS_PER_ROUND = 6
+WEB_SEARCH_PROBE_TIMEOUT_SEC = 12.0
+
+# Per-search ceiling handed to SearchQuery.timeout_limit, and the reason the
+# feature is affordable at all: unbounded, one search measured 30.0s on a
+# four-tab instance while returning barely more than the 2.0s version (423 vs
+# 411 results). It runs inside the response generator, so every second here is a
+# second a granian blocking thread is not serving anyone else.
+WEB_SEARCH_TIMEOUT_LIMIT_SEC = 3.0
+
+WEB_SEARCH_TOOL_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": WEB_SEARCH_TOOL_NAME,
+        "description": (
+            "Search the web with this SearXNG instance. Use it when the supplied "
+            "results do not cover the question, or when you need a fact you are "
+            "not certain about. Returns numbered sources you can cite."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The search query. Search for one thing at a time.",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+WEB_SEARCH_SYSTEM_NOTE = (
+    "TOOL: you may call `{tool}` to search this SearXNG instance. Use it "
+    "whenever the supplied sources do not fully answer the question, or when a "
+    "fact depends on something recent that the sources do not establish. Call "
+    "it as often as you need, one distinct query per call, then answer from the "
+    "combined sources.\n"
+    # The override is the point of this clause. The base instruction set ends
+    # with "if sources are insufficient, respond with 'Insufficient information
+    # to answer.'", and a model holding a tool and that rule will take the
+    # escape hatch: measured on the live router, a thin context produced the
+    # refusal and zero searches, so the feature was present, enabled, probed as
+    # supported, and never used. The refusal must be explicitly unavailable
+    # while a search is one call away.
+    "While `{tool}` is available, the reply 'Insufficient information to "
+    "answer' is not permitted: search first, and only say what you could not "
+    "establish after searching.\n"
+    "Cite every claim with [n] using the numbers shown. Numbers continue across "
+    "calls, so a source returned by a search is cited by the number it was "
+    "given, not by restarting at 1."
+).format(tool=WEB_SEARCH_TOOL_NAME)
+
+# Appended as a final user turn when the loop runs out of rounds. Without it the
+# last request is a transcript that ends with tool results and no instruction,
+# which some routers read as an invitation to call the tool again -- and on the
+# round that forbids the call, that leaves nothing to stream. Naming the limit in
+# the sentence keeps the model from trying: it is told to answer from what it
+# already has, not merely to answer.
+FINAL_NUDGE = ("You have reached the search limit. Answer now, in full, from the "
+               "sources already provided, citing each claim with its [n]. Do not "
+               "call any tool.")
+
+# A single dict per process, not per request: the probe costs a full completion,
+# and the endpoint does not change capability between two visitors' questions.
+# Keyed by everything that could change the answer -- a router that fronts two
+# models with different training must not inherit one model's verdict.
+_TOOL_SUPPORT_CACHE: dict = {}
+
+
+class _CapturedRequest:
+    """A real WSGI request, usable after Flask has torn the context down.
+
+    SearXNG's own ``SearchWithPlugins`` calls ``request._get_current_object()``
+    for exactly this reason, but it needs the *proxy* to call it on. A generator
+    does not have a proxy any more -- Flask exits the request context before it
+    consumes a streaming response -- so the route captures the real object early
+    and hands this wrapper around, whose only job is to answer that one call.
+    """
+
+    __slots__ = ('_request',)
+
+    def __init__(self, request_obj):
+        self._request = request_obj
+
+    def _get_current_object(self):
+        return self._request
+
+    def __getattr__(self, name):
+        # Reached only when normal lookup fails, including a lookup of _request
+        # itself during construction or unpickling -- which would recurse forever.
+        if name == '_request':
+            raise AttributeError(name)
+        return getattr(self._request, name)
+
+
+def strip_research_spans(text):
+    """Remove research control spans so they never reach a cache row.
+
+    A research span carries a query and the sources we fetched -- machine
+    furniture, not answer text. Stored verbatim it would replay "Researching:
+    ..." as part of the answer on every cache hit, and the citation indices it
+    reports would no longer line up with the sources the page has.
+
+    Mirrors strip_reasoning_spans, including the two halves that make it safe
+    against a truncated stream: an unterminated span drops everything after its
+    opening marker, and a stray closing marker is dropped.
+    """
+    if not text:
+        return ''
+    if RESEARCH_OPEN_TOKEN not in text and RESEARCH_CLOSE_TOKEN not in text:
+        return text
+    out = _RESEARCH_SPAN_RE.sub('', text)
+    open_at = out.find(RESEARCH_OPEN_TOKEN)
+    if open_at != -1:
+        out = out[:open_at]
+    return out.replace(RESEARCH_CLOSE_TOKEN, '')
+
+
+def defang_research_tokens(text):
+    """Excise control tokens from anything we are about to put in the stream.
+
+    Two untrusted sources reach the answer body: a searched page, whose title and
+    snippet are whatever a remote server published, and the model itself, which a
+    prompt-injected page can steer into emitting our own delimiters. Either could
+    otherwise close a research span early, open a bogus one, or -- since the
+    client's research machine runs first -- swallow the remainder of a real answer
+    into a disclosure that never closes.
+
+    Removal, iterated to a fixed point. A single pass is not enough and the
+    reason is worth stating, because it is the classic filter-bypass shape:
+    deleting an occurrence can put the characters that surrounded it next to
+    each other, and those may spell the very token that was just removed
+    ("<tok>" + "<tok>" collapses back to "<tok>" once the middle one goes). So
+    each pass is checked and repeated until the text stops changing -- which it
+    must, since every pass that alters the string makes it strictly shorter.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    for _ in range(8):
+        cleaned = text.replace(RESEARCH_OPEN_TOKEN, '').replace(RESEARCH_CLOSE_TOKEN, '')
+        if cleaned == text:
+            return text
+        text = cleaned
+    # Unreachable for any real input; returned rather than looped on forever so a
+    # pathological string degrades to an unrendered marker instead of hanging a
+    # streaming worker.
+    return text
+
+
+def _defang_sources(sources):
+    """Same excision for the source rows, which carry remote strings."""
+    clean = []
+    for row in sources if isinstance(sources, list) else []:
+        if not isinstance(row, dict):
+            continue
+        clean.append({k: defang_research_tokens(v) if isinstance(v, str) else v
+                      for k, v in row.items()})
+    return clean
+
+
+def _tool_support(plugin):
+    """Does the configured endpoint honour native tool calling?
+
+    Returns True only on positive evidence: a 200 whose message carries a
+    non-empty ``tool_calls``. Anything else -- a 400 from a router that rejects
+    the ``tools`` field, a 200 that ignores it and writes prose instead, a
+    timeout -- means False, which leaves the answer to the plain path. A
+    deployment that cannot search is a worse outcome than one that cannot
+    search, and unlike a visible error this failure costs nothing.
+    """
+    key = (plugin.endpoint_url, plugin.model, plugin.provider,
+           hashlib.sha256((plugin.api_key or '').encode('utf-8')).hexdigest()[:16])
+    cached = _TOOL_SUPPORT_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    supported = False
+    try:
+        payload = {
+            "model": plugin.model,
+            "messages": [{
+                "role": "user",
+                "content": ("What is the current population of Tokyo? You must "
+                            "use the web_search tool to look it up before "
+                            "answering; do not answer from memory."),
+            }],
+            "stream": False,
+            "max_tokens": 64,
+            "temperature": 0.0,
+            "tools": [WEB_SEARCH_TOOL_SCHEMA],
+            "tool_choice": "auto",
+        }
+        payload.update(reasoning_request_body(plugin.extra_body, False))
+        obj = _post_chat_completion(plugin, payload, WEB_SEARCH_PROBE_TIMEOUT_SEC)
+        if isinstance(obj, dict):
+            choices = obj.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                message = choices[0].get("message")
+                if isinstance(message, dict):
+                    calls = message.get("tool_calls")
+                    supported = isinstance(calls, list) and len(calls) > 0
+    except Exception as exc:  # noqa: BLE001 -- absence of evidence, not an error
+        logger.debug(f"{PLUGIN_NAME}: tool support probe failed: {exc}")
+
+    _TOOL_SUPPORT_CACHE[key] = supported
+    logger.info(f"{PLUGIN_NAME}: native tool calling "
+                f"{'supported' if supported else 'unavailable'} for {plugin.model}")
+    return supported
+
+
+def _post_chat_completion(plugin, body, timeout_sec):
+    """One non-streaming chat completion, parsed, or None.
+
+    Goes through the same http.client path the streaming generator uses rather
+    than searx.network: the streaming half already owns that transport choice
+    (SSL verification taken from the network layer, timeouts, proxies) and a
+    second way to reach the same endpoint would mean two sets of behaviour to
+    keep honest.
+    """
+    conn = None
+    try:
+        conn, path = _get_streaming_connection(plugin.endpoint_url)
+        conn.timeout = timeout_sec
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "HTTP-Referer": "https://github.com/searxng/searxng",
+            "X-Title": "SearXNG",
+        }
+        if plugin.provider == 'azure':
+            headers['api-key'] = plugin.api_key
+        else:
+            headers['Authorization'] = f"Bearer {plugin.api_key}"
+        conn.request("POST", path, body=json.dumps(body).encode('utf-8'), headers=headers)
+        res = conn.getresponse()
+        raw = res.read(262144)
+        if res.status != 200:
+            logger.debug(f"{PLUGIN_NAME}: tool probe upstream {res.status}: "
+                         f"{raw[:200].decode('utf-8', errors='replace')}")
+            return None
+        return json.loads(raw.decode('utf-8', errors='replace'))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"{PLUGIN_NAME}: tool probe transport error: {exc}")
+        return None
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _normalise_search_query(raw):
+    """Collapse whatever the model asked for into something worth searching.
+
+    Models wrap queries in quotes, preface them with "Search for:", or hand back
+    a whole sentence. None of that is a search query, and each variant costs an
+    engine round-trip that will return nothing useful. Length is capped because
+    an over-long query is a question, and questions are what got us here.
+    """
+    if not isinstance(raw, str):
+        return ''
+    query = raw.strip()
+    for _ in range(2):
+        query = query.strip()
+        if len(query) >= 2 and query[0] == query[-1] and query[0] in ('"', "'", '`'):
+            query = query[1:-1]
+    query = re.sub(r'^(?:please\s+)?(?:search(?:\s+the\s+web)?\s+for\s+|look\s+up\s+|find\s+(?:out\s+)?(?:about\s+)?)',
+                   '', query, flags=re.IGNORECASE).strip()
+    query = re.sub(r'\s+', ' ', query)
+    return query[:WEB_SEARCH_QUERY_CHARS]
+
+
+def _run_self_search(plugin, query, request_obj, app_obj, lang, offset, exclude_urls):
+    """Search through SearXNG itself and return ``(context, sources, count)``.
+
+    Deliberately the same code path as /ai-auxiliary-search -- SearchWithPlugins
+    with the visitor's own disabled engines -- so a searched answer is built from
+    the same normalised results the rest of the instance produces. Re-implementing
+    against the public /search endpoint instead would bypass the visitor's
+    preferences and put the plugin outside the limiter that protects the engines.
+
+    ``request_obj`` and ``app_obj`` are what the route captured before streaming
+    began; there is no Flask context left to look either of them up from here.
+
+    Returns None when nothing came back, which the caller treats as "stop
+    searching and answer with what you have".
+    """
+    if not query:
+        return None
+    if app_obj is None or request_obj is None:
+        # Without a context to push, search() dies in
+        # copy_current_request_context. Say so once rather than discovering it
+        # through a stack trace on every question.
+        logger.warning(f"{PLUGIN_NAME}: self-search needs a captured app/request; disabled")
+        return None
+    try:
+        from searx.search import SearchWithPlugins
+        from searx.search.models import SearchQuery
+        from searx.query import RawTextQuery
+        from searx.webadapter import get_engineref_from_category_list
+
+        preferences = getattr(request_obj, 'preferences', None)
+        disabled = preferences.engines.get_disabled() if preferences else []
+        # LLM_TABS names the tabs the card renders on; this needs the categories
+        # SearXNG actually has engines for, and the two namespaces only overlap by
+        # luck. get_engineref_from_category_list does a bare categories[categ]
+        # lookup, so one unknown name ("it", on an instance that has only
+        # "general") raises KeyError and the whole search dies -- reported merely
+        # as a warning with the feature silently never working. Intersect, and fall
+        # back to general rather than to an empty engine list, which would search
+        # nothing and return nothing.
+        from searx.engines import categories as engine_categories
+        category_list = [c for c in sorted(plugin.allowed_tabs) if c in engine_categories]
+        if not category_list:
+            category_list = ['general'] if 'general' in engine_categories else sorted(engine_categories)[:1]
+        if not category_list:
+            logger.warning(f"{PLUGIN_NAME}: self-search has no usable categories")
+            return None
+
+        rtq = RawTextQuery(query, disabled)
+        enginerefs = get_engineref_from_category_list(category_list, disabled)
+
+        # timeout_limit is not a nicety. Measured on this instance with the
+        # plugin's four tabs (130 engines): with no limit the search takes 30.0s,
+        # and the engines that fill that time contribute nothing -- at 2.0s the
+        # same query returns 411 usable results against 423 at 30.0s. The slow
+        # engines are slow and useless, and 30s inside the response generator
+        # pins one of granian's four blocking threads for the whole visit.
+        # (The field is timeout_limit; SearchQuery has no `timeout`, and passing
+        # one raises TypeError inside search(), which the except below would
+        # report as a merely failed search -- a feature silently never working.)
+        search_query = SearchQuery(
+            query=rtq.getQuery(),
+            engineref_list=enginerefs,
+            lang=lang or 'all',
+            pageno=1,
+            timeout_limit=WEB_SEARCH_TIMEOUT_LIMIT_SEC,
+        )
+
+        # A request context must be pushed, and this is the part that is easy to
+        # get wrong: Search.search() calls flask.copy_current_request_context per
+        # engine, which raises RuntimeError outright when no context is active --
+        # and Flask has already dropped ours to start streaming the response. The
+        # environ comes from the captured request, so the pushed context carries
+        # the same cookies, headers and preferences the search would have seen on
+        # the page, rather than a synthetic anonymous one that would search with
+        # the visitor's engine choices lost.
+        with app_obj.request_context(request_obj.environ):
+            result_container = SearchWithPlugins(
+                search_query, _CapturedRequest(request_obj), []).search()
+            ordered = result_container.get_ordered_results()
+            infoboxes_raw = getattr(result_container, 'infoboxes', []) or []
+            answers_raw = getattr(result_container, 'answers', []) or []
+
+        results, infoboxes, answers = plugin._parse_aux_results(
+            ordered, infoboxes_raw, answers_raw)
+    except Exception as exc:  # noqa: BLE001 -- a failed search is not a failed answer
+        logger.warning(f"{PLUGIN_NAME}: self-search failed for {query!r}: {exc}")
+        return None
+
+    if exclude_urls:
+        results = [r for r in results if (r.get('url') or '') not in exclude_urls]
+    if not results:
+        return None
+
+    results = results[:WEB_SEARCH_RESULTS_PER_ROUND]
+    context, urls = plugin._assemble_context(results, infoboxes, answers, offset)
+    if not context or not urls:
+        return None
+    sources = plugin._citation_sources(results[:len(urls)])
+    return context, sources, len(urls)
+
 PLUGIN_NAME = "AI Answers"
 DEFAULT_TABS = "general,science,it,news"
 
@@ -2349,6 +2763,11 @@ FRONTEND_JS_TEMPLATE = r"""
     const q_init = __JS_Q__;
     const lang_init = __JS_LANG__;
     let urls = __JS_URLS__;
+    /* Emitted by the server rather than written out here: these must match the
+       Python constants byte for byte, and a literal typed in two languages is a
+       literal that drifts the first time one side is edited. */
+    const RSX_OPEN = __RESEARCH_OPEN__;
+    const RSX_CLOSE = __RESEARCH_CLOSE__;
     /* Per-source display metadata for the citation pill, index-parallel with
        `urls` (see _citation_sources). May legitimately be empty: an answer
        replayed from the server-side cache has prose but no sources, since
@@ -2435,7 +2854,8 @@ FRONTEND_JS_TEMPLATE = r"""
             let timeoutId = setTimeout(() => controller.abort(), 60000);
             const finalQ = __STREAM_Q__;
             
-            const bodyObj = { q: finalQ, lang: lang_init, context: ctx, tk: tk_init__STREAM_BODY__ };
+            const bodyObj = { q: finalQ, lang: lang_init, context: ctx, tk: tk_init__STREAM_BODY__,
+                                urls: (urls || []).filter(function (x) { return typeof x === 'string' && x; }).slice(0, 200) };
             const res = await fetch(script_root + '/ai-stream', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -2464,6 +2884,234 @@ FRONTEND_JS_TEMPLATE = r"""
             let started = false;
             let collectedResponse = '';
             let isThinking = false, thoughtDiv = null;
+            /* ---- research span state, and the machine that consumes them ----
+               Declared next to the reasoning state for the same reason the reasoning
+               machine is where it is: everything here parses one shared streamBuffer.
+
+               It is a function called from two places rather than inline code in one,
+               and that is the whole lesson of this region. Both machines scan the same
+               buffer for their own delimiters; whichever runs first consumes text up to
+               its marker, so with a fixed order each one occasionally swallows the
+               other's block -- a thinking disclosure that never appears, or a research
+               span printed as answer prose. Neither failure is visible in a test that
+               only ever feeds one machine at a time. Calling both machines in both
+               orders, with each deferring to whichever marker comes first, is what
+               makes them composable. */
+            let isResearching = false, researchEl = null, researchBody = null, researchRaw = '';
+
+            /* Length of the trailing run that could still grow into a delimiter. A
+               network chunk boundary falls wherever the kernel likes, so the browser
+               routinely sees "The answer begins" + "[[sxng" + "_research]]": without
+               this the half-token looks like ordinary text, gets flushed into the
+               answer, and the marker that follows never matches anything. Same
+               discipline the reasoning machine applies to its own tag. */
+            function rsxPartialTail(s) {
+                if (!s) return 0;
+                const max = Math.min(RSX_OPEN.length - 1, RSX_CLOSE.length - 1, s.length);
+                for (let k = max; k > 0; k--) {
+                    const tail = s.substring(s.length - k);
+                    if (RSX_OPEN.startsWith(tail) || RSX_CLOSE.startsWith(tail)) return k;
+                }
+                return 0;
+            }
+
+            /* Mirror the query into the label while the span is open. The generator
+               emits the opener and the query together and then leaves to search, so
+               without this the disclosure reads a bare "Researching" for the whole
+               wait -- indistinguishable from a hang, which defeats the reason the span
+               opens before the search instead of after it. */
+            function rsxMirrorLabel(raw) {
+                if (!researchEl) return;
+                const nl = raw.indexOf('\n');
+                const q = (nl === -1 ? raw : raw.substring(0, nl)).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
+                const sum = researchEl.querySelector('summary');
+                if (sum) sum.setAttribute('data-live-label', q ? ('Researching: ' + q) : 'Researching');
+            }
+
+            /* Close a research span: label it, and adopt the sources it carried.
+               Called only from the closer tag. The stream-end sweep closes an
+               unterminated span without calling this, which is the right outcome --
+               sources that never arrived must not be invented. */
+            function finishResearch(raw) {
+                if (!researchEl) return;
+                const nl = raw.indexOf('\n');
+                const query = (nl === -1 ? raw : raw.substring(0, nl)).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
+                let payload = null;
+                try {
+                    payload = JSON.parse(nl === -1 ? '' : raw.substring(nl + 1));
+                } catch (e) {
+                    payload = null;
+                }
+                const list = payload && Array.isArray(payload.s) ? payload.s : [];
+                const start = (payload && typeof payload.n === 'number' && payload.n > 0)
+                    ? payload.n : (sources.length + 1);
+
+                /* Aligned by index rather than appended: the number the model wrote is
+                   the only thing tying a marker to a row, so a gap has to stay a gap
+                   here too instead of shifting every later citation onto the wrong
+                   domain. Bounded because start comes from the server's own numbering. */
+                if (start - 1 > sources.length) {
+                    while (sources.length < start - 1 && sources.length < 500) {
+                        sources.push(null);
+                        urls.push('');
+                    }
+                }
+
+                let adopted = 0;
+                for (const row of list.slice(0, 50)) {
+                    if (!row || typeof row !== 'object' || typeof row.u !== 'string') continue;
+                    /* Same scheme the markdown renderer applies to links: a searched
+                       page's URL is remote input, and javascript: or data: would
+                       otherwise reach the citation menu as a clickable href. */
+                    if (!/^(?:https?:\/\/)[^\s"'<>]+$/i.test(row.u)) continue;
+                    if (typeof row.t !== 'string') row.t = '';
+                    if (typeof row.s !== 'string') row.s = '';
+                    if (typeof row.f !== 'string') row.f = '';
+                    sources.push(row);
+                    urls.push(row.u);
+                    adopted++;
+                }
+
+                /* textContent, never innerHTML: this is the XSS boundary. Titles and
+                   snippets are whatever a remote server published, and the instance
+                   sends no CSP header, so there is no second line of defence. */
+                const hosts = [];
+                for (const row of list.slice(0, 6)) {
+                    if (!row || typeof row.u !== 'string') continue;
+                    const hm = /^https?:\/\/([^/]+)/i.exec(row.u);
+                    if (hm && hosts.indexOf(hm[1]) === -1) hosts.push(hm[1]);
+                }
+                if (researchBody) {
+                    researchBody.textContent = adopted
+                        ? ('Added ' + adopted + ' source' + (adopted === 1 ? '' : 's')
+                           + (hosts.length ? (': ' + hosts.join(', ')) : ''))
+                        : 'No usable results';
+                }
+                const sum = researchEl.querySelector('summary');
+                /* Stamp the duration and clear the live class first, then write the
+                   label. The order is the fix: rendering is scheduled with
+                   requestAnimationFrame, so the stream-end sweep can reach this
+                   disclosure before this function does -- and endReasoning returns
+                   early once the live class is gone, which would otherwise leave the
+                   label at whatever the sweep last wrote. Writing the label last,
+                   unconditionally, is correct whichever of the two ran first, and
+                   data-final-label is set before the call so a later sweep repeats the
+                   same text rather than falling back to "Thoughts". */
+                endReasoning(researchEl);
+                if (sum) {
+                    const past = query ? ('Researched: ' + query) : 'Researched';
+                    sum.setAttribute('data-final-label', past);
+                    sum.setAttribute('data-live-label', past);
+                }
+            }
+
+            /* The scanner. Every branch either removes a whole marker or leaves behind
+               strictly less than one marker's worth of tail, so the loop always
+               terminates. */
+            function consumeResearchSpans() {
+                while (true) {
+                    /* Hold a delimiter that straddles a chunk boundary, so a half
+                       token is never mistaken for prose by either machine. */
+                    const holdNow = rsxPartialTail(streamBuffer);
+                    if (holdNow && !isResearching) return;
+
+                    const rOpen = streamBuffer.indexOf(RSX_OPEN);
+                    const rClose = streamBuffer.indexOf(RSX_CLOSE);
+                    if (rOpen === -1 && rClose === -1) {
+                        /* Inside an open span with no marker left: the body still has to
+                           come out of the buffer, or the query never reaches the label
+                           and the visitor stares at a bare "Researching" for the whole
+                           search -- the exact failure the span exists to prevent. */
+                        if (isResearching) {
+                            const tail = rsxPartialTail(streamBuffer);
+                            researchRaw += streamBuffer.substring(0, streamBuffer.length - tail);
+                            streamBuffer = streamBuffer.substring(streamBuffer.length - tail);
+                            rsxMirrorLabel(researchRaw);
+                        }
+                        return;
+                    }
+
+                    /* Defer when the reasoning machine's next marker precedes ours: it
+                       owns that text, and consuming it here would delete a thinking
+                       block that was still waiting to be rendered. */
+                    const thinkNeedle = isThinking ? "</think>" : "<think>";
+                    const tIdx = streamBuffer.indexOf(thinkNeedle);
+                    if (tIdx !== -1) {
+                        const rIdx = rOpen !== -1 ? rOpen : rClose;
+                        if (tIdx < rIdx) return;
+                    }
+
+                    if (!isResearching) {
+                        if (rOpen === -1 || (rClose !== -1 && rClose < rOpen)) {
+                            /* A close with no open is a truncated or forged stream. Drop
+                               the furniture; never let it read as answer text. */
+                            streamBuffer = streamBuffer.replace(RSX_CLOSE, '');
+                            continue;
+                        }
+                        const pre = streamBuffer.substring(0, rOpen);
+                        if (pre) {
+                            if (!started) {
+                                const trimmed = pre.replace(/^[\s.,;:!?]+/, '');
+                                if (trimmed || collectedResponse.trim()) {
+                                    if (cursor && !cursor.isConnected) data.appendChild(cursor);
+                                    started = true;
+                                }
+                            }
+                            if (started) {
+                                buffer += pre;
+                                flushBuffer(false);
+                            }
+                            collectedResponse += pre;
+                        }
+                        isResearching = true;
+                        researchRaw = '';
+                        /* Built entirely with createElement + textContent, because a
+                           model-chosen query and remote titles are both untrusted and
+                           this page has no CSP to fall back on. */
+                        researchEl = document.createElement('details');
+                        researchEl.className = 'sxng-reasoning sxng-reasoning-live';
+                        const rsxSummary = document.createElement('summary');
+                        rsxSummary.setAttribute('data-live-label', 'Researching');
+                        const rsxDot = document.createElement('span');
+                        rsxDot.className = 'sxng-thought-dot';
+                        rsxDot.setAttribute('aria-hidden', 'true');
+                        const rsxChev = document.createElement('span');
+                        rsxChev.className = 'sxng-thought-chev';
+                        rsxChev.setAttribute('aria-hidden', 'true');
+                        rsxSummary.appendChild(rsxDot);
+                        rsxSummary.appendChild(rsxChev);
+                        researchEl.appendChild(rsxSummary);
+                        researchBody = document.createElement('div');
+                        researchBody.className = 'sxng-thought-content';
+                        researchBody.dataset.thoughtStart = String(Date.now());
+                        researchEl.appendChild(researchBody);
+                        (cursor ? cursor.before(researchEl) : data.appendChild(researchEl));
+                        streamBuffer = streamBuffer.substring(rOpen + RSX_OPEN.length);
+                        rsxMirrorLabel('');
+                        continue;
+                    }
+
+                    if (rClose !== -1 && (rOpen === -1 || rClose < rOpen)) {
+                        researchRaw += streamBuffer.substring(0, rClose);
+                        streamBuffer = streamBuffer.substring(rClose + RSX_CLOSE.length);
+                        const finished = researchRaw;
+                        researchRaw = '';
+                        isResearching = false;
+                        finishResearch(finished);
+                        researchEl = null;
+                        researchBody = null;
+                        continue;
+                    }
+
+                    /* Inside the span, no close yet: take everything but a trailing
+                       fragment that could still grow into the closer. */
+                    const hold = rsxPartialTail(streamBuffer);
+                    researchRaw += streamBuffer.substring(0, streamBuffer.length - hold);
+                    streamBuffer = streamBuffer.substring(streamBuffer.length - hold);
+                    rsxMirrorLabel(researchRaw);
+                    return;
+                }
+            }
 
             let buffer = '';
             // Streaming renders line-by-line so markup appears token-by-token like before;
@@ -2903,6 +3551,10 @@ FRONTEND_JS_TEMPLATE = r"""
                 if (streamBuffer.match(/<\/?(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/)) {
                     return; 
                 }
+                if (rsxPartialTail(streamBuffer)) {
+                    return;
+                }
+                consumeResearchSpans();
 
                 while (true) {
                     const openIdx = streamBuffer.indexOf('<think>');
@@ -2981,7 +3633,11 @@ FRONTEND_JS_TEMPLATE = r"""
                     }
                 }
 
-                if (streamBuffer.length > 0) {
+                consumeResearchSpans();
+                if (streamBuffer.length > 0 && !isResearching) {
+                    /* !isResearching: the residue here is what the scanner held back
+                       because it might still grow into the closer. It belongs in
+                       neither the answer nor the disclosure body. */
                     if (isThinking && thoughtDiv) {
                         thoughtDiv.textContent += streamBuffer;
                     } else {
@@ -3029,8 +3685,13 @@ FRONTEND_JS_TEMPLATE = r"""
             }
             
             if (streamBuffer.length > 0) {
+                streamBuffer = streamBuffer.substring(0, streamBuffer.length - rsxPartialTail(streamBuffer));
                 streamBuffer = streamBuffer.replace(/<\/?(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/, '');
-                if (streamBuffer.length > 0) {
+                consumeResearchSpans();
+                if (streamBuffer.length > 0 && !isResearching) {
+                    /* !isResearching: the residue here is what the scanner held back
+                       because it might still grow into the closer. It belongs in
+                       neither the answer nor the disclosure body. */
                     if (isThinking && thoughtDiv) {
                         thoughtDiv.textContent += streamBuffer;
                     } else {
@@ -3796,6 +4457,20 @@ class SXNGPlugin(Plugin):
         self.show_reasoning = os.getenv('LLM_SHOW_REASONING', 'false').lower().strip() in ('true', '1', 'yes', 'on')
         self.collapsed = os.getenv('LLM_COLLAPSED', 'true').lower().strip() in ('true', '1', 'yes', 'on')
         self.hide_native_answers = os.getenv('LLM_HIDE_NATIVE_ANSWERS', 'true').lower().strip() in ('true', '1', 'yes', 'on')
+        # Self-directed web search, off by default: it changes what a question
+        # costs (extra completions, extra engine hits against rate-limited
+        # engines) as well as what it returns, so it has to be a deployment
+        # decision rather than a surprise.
+        self.self_web_search = os.getenv('LLM_SELF_WEB_SEARCH_TOOL', 'false').lower().strip() in ('true', '1', 'yes', 'on')
+        try:
+            _rounds = int(os.getenv('LLM_MAX_CONSECUTIVE_TOOL_CALLS', WEB_SEARCH_MAX_ROUNDS_DEFAULT))
+        except ValueError:
+            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_CONSECUTIVE_TOOL_CALLS value. Enforcing default ({WEB_SEARCH_MAX_ROUNDS_DEFAULT}).")
+            _rounds = WEB_SEARCH_MAX_ROUNDS_DEFAULT
+        # Clamped rather than trusted: this number multiplies completions and
+        # engine hits inside a single request, and an absurd value is a typo
+        # far more often than an intention.
+        self.max_consecutive_tool_calls = max(1, min(WEB_SEARCH_MAX_ROUNDS_CAP, _rounds))
         
         preset_url = preset['url']
         if preset_url and '{model}' in preset_url:
@@ -4146,6 +4821,24 @@ class SXNGPlugin(Plugin):
             except (ValueError, KeyError, AttributeError):
                 abort(403)
 
+            # Captured now, not inside the generator: Flask leaves the request
+            # context before it starts consuming a streamed response, so a search
+            # attempted later has no request to read preferences from.
+            # _get_current_object() unwraps the LocalProxy while it still resolves
+            # -- the same call SearXNG's own SearchWithPlugins makes, done one step
+            # earlier here because we are on the other side of the response boundary.
+            # app is already in scope: these routes are defined inside
+            # init(self, app). Captured alongside the request because search()
+            # needs both to build a context once this one is gone.
+            captured_app = app
+            try:
+                captured_request = request._get_current_object()
+            except Exception:
+                captured_request = None
+            searched_urls = data.get('urls')
+            if not isinstance(searched_urls, list):
+                searched_urls = []
+
             context_text = data.get('context', '')
             prev_answer = (data.get('prev_answer') or '')[-4000:]
             # Written by whichever provider generator runs.  The cache needs it
@@ -4323,21 +5016,21 @@ class SXNGPlugin(Plugin):
                 finally:
                     if conn: conn.close()
 
-            def stream_openai_compatible():
+            def _openai_once(messages, tool_out, tool_mode):
                 conn = None
                 try:
                     conn, path = _get_streaming_connection(self.endpoint_url)
                     body = {
                         "model": self.model,
-                        "messages": [
-                            {"role": "system", "content": system_message},
-                            {"role": "user", "content": user_message}
-                        ],
+                        "messages": messages,
                         "stream": True,
                         "max_tokens": self.max_tokens + self.reasoning_max_tokens,
                         "temperature": self.temperature
                     }
                     body.update(reasoning_request_body(self.extra_body, show_reasoning))
+                    if tool_mode:
+                        body["tools"] = [WEB_SEARCH_TOOL_SCHEMA]
+                        body["tool_choice"] = tool_mode
                     payload = json.dumps(body)
                     headers = {
                         "Content-Type": "application/json",
@@ -4359,6 +5052,7 @@ class SXNGPlugin(Plugin):
                         return
 
                     decoder = json.JSONDecoder()
+                    tool_calls = {}
                     in_reasoning_block = False
                     
                     while True:
@@ -4372,6 +5066,7 @@ class SXNGPlugin(Plugin):
                         if line.startswith("data: "):
                             data_str = line[6:].strip()
                             if data_str == "[DONE]":
+                                tool_out["calls"] = tool_calls
                                 if in_reasoning_block:
                                     yield "\n</think>\n\n"
                                 return
@@ -4403,25 +5098,45 @@ class SXNGPlugin(Plugin):
                                     continue
                                 
                                 reasoning = delta.get("reasoning_content")
+                                tool_delta = delta.get("tool_calls")
+                                if isinstance(tool_delta, list):
+                                    for tc in tool_delta:
+                                        if not isinstance(tc, dict):
+                                            continue
+                                        try:
+                                            tix = int(tc.get("index", 0))
+                                        except (TypeError, ValueError):
+                                            tix = 0
+                                        slot = tool_calls.setdefault(tix, {"id": "", "name": "", "arguments": ""})
+                                        if isinstance(tc.get("id"), str) and tc["id"]:
+                                            slot["id"] = tc["id"]
+                                        fn = tc.get("function")
+                                        if isinstance(fn, dict):
+                                            if isinstance(fn.get("name"), str):
+                                                slot["name"] += fn["name"]
+                                            if isinstance(fn.get("arguments"), str):
+                                                slot["arguments"] += fn["arguments"]
+
                                 content = delta.get("content")
                                 
                                 if reasoning and isinstance(reasoning, str):
                                     if not in_reasoning_block:
                                         yield "<think>\n"
                                         in_reasoning_block = True
-                                    yield reasoning
+                                    yield defang_research_tokens(reasoning)
                                     
                                 if content and isinstance(content, str):
                                     if in_reasoning_block:
                                         yield "\n</think>\n\n"
                                         in_reasoning_block = False
-                                    yield content
+                                    yield defang_research_tokens(content)
                             except json.JSONDecodeError:
                                 pass
                             except Exception as parse_err:
                                 logger.debug(f"{PLUGIN_NAME}: Ignored malformed OpenAI chunk. Error: {parse_err}")
                                 pass
                     
+                    tool_out["calls"] = tool_calls
                     if in_reasoning_block:
                         yield "\n</think>\n\n"
                 except Exception as e:
@@ -4429,6 +5144,214 @@ class SXNGPlugin(Plugin):
                     yield f"\n⚠️ Connection Error: {e}\n"
                 finally:
                     if conn: conn.close()
+
+
+            def stream_openai_compatible():
+                """Stream an answer, searching through SearXNG when the model asks.
+
+                Each pass is one upstream completion. If it finishes with tool calls
+                we run them locally, append the results as the protocol expects, and
+                ask again -- until the model answers, or the round cap or the
+                wall-clock budget says enough.
+
+                Both limits exist because this runs inside the response generator:
+                granian serves the stream from one of a few blocking threads, so a
+                model that will not stop searching holds a worker for the whole
+                visit. Truncating the loop degrades the answer; omitting it
+                degrades the instance.
+                """
+                messages = [
+                    {"role": "system", "content": system_message},
+                    {"role": "user", "content": user_message},
+                ]
+
+                # Two independent gates. The flag is the deployment's choice; the
+                # probe is whether the endpoint can actually do it, since a model
+                # that merely imitates a tool request produces a confident answer
+                # built on results that were never fetched.
+                use_tools = bool(self.self_web_search and captured_request is not None)
+                if use_tools:
+                    use_tools = _tool_support(self)
+                if not use_tools:
+                    yield from _openai_once(messages, {}, "")
+                    return
+
+                # Advertise the tool and ask for it, in the same breath. Handing a
+                # model a schema with tool_choice "auto" and no instruction is not
+                # "the model may search": a model trained to answer from supplied
+                # context has no reason to volunteer a call, so the feature would
+                # sit unused and look broken. Appended here rather than to
+                # system_message in the route, so a request that does not use tools
+                # -- flag off, or an endpoint that failed the probe -- sends
+                # byte-identical bytes to the ones before this feature existed.
+                messages[0] = {
+                    "role": "system",
+                    "content": system_message + "\n\n" + WEB_SEARCH_SYSTEM_NOTE,
+                }
+
+                # Seeded from what the page already cites, so a fetched source is
+                # [12] and not a duplicate [3]: numbering is the only thing tying a
+                # marker in the text to a row in the source list.
+                cited = {u for u in searched_urls if isinstance(u, str) and u}
+                next_index = max(max_source_idx, len(cited)) + 1
+                asked = set()
+                rounds = 0
+                deadline = time.monotonic() + WEB_SEARCH_BUDGET_SEC
+
+                def final_answer():
+                    """One last completion, with no tool left to call.
+
+                    Two differences from a normal round, both measured against the
+                    live router rather than assumed:
+
+                    * it declares the tool but forbids it ("none") rather than
+                      omitting the tools field. Once the transcript holds an
+                      assistant(tool_calls) turn, a request that drops the field
+                      describes a conversation containing a tool the request refuses
+                      to know about; that shape was observed answering with an empty
+                      completion -- zero content, finish_reason stop, HTTP 200 --
+                      which surfaces as "No response received" after the searches
+                      were already paid for.
+                    * it appends an explicit instruction to answer. A transcript
+                      ending in tool results with no further user turn reads to some
+                      routers as an invitation to call again.
+
+                    The nudge goes on a copy of the list: appending it to the live
+                    transcript would leave the instruction in place for any later
+                    round, where it would read as a repeated command.
+                    """
+                    asked_final = messages + [{"role": "user", "content": FINAL_NUDGE}]
+                    # Nothing may come back from this call, so no tool sink is passed:
+                    # a call that cannot be executed must not be accumulated as if it
+                    # could be.
+                    yield from _openai_once(asked_final, {}, "none")
+
+                while True:
+                    # "auto" advertises the tool and lets the model choose; the round
+                    # past the cap must not advertise a call it will not execute.
+                    last_round = rounds >= self.max_consecutive_tool_calls
+                    if last_round:
+                        yield from final_answer()
+                        return
+
+                    tool_out = {}
+                    yield from _openai_once(messages, tool_out, "auto")
+
+                    calls = tool_out.get("calls") or {}
+                    if not calls:
+                        return
+
+                    ordered = []
+                    for key in sorted(calls):
+                        call = calls[key]
+                        name = (call.get("name") or "").strip()
+                        if not name:
+                            continue
+                        ordered.append({
+                            "id": call.get("id") or f"call_{rounds}_{key}",
+                            "type": "function",
+                            "function": {"name": name, "arguments": call.get("arguments") or "{}"},
+                        })
+                    if not ordered:
+                        # Deltas arrived but no name survived, so there is nothing to
+                        # call and no protocol-valid way to continue. Answer with what
+                        # was already streamed rather than inventing a result.
+                        return
+
+                    messages.append({"role": "assistant", "content": None, "tool_calls": ordered})
+
+                    for position, call in enumerate(ordered):
+                        fname = call["function"]["name"]
+                        cid = call["id"]
+                        if fname != WEB_SEARCH_TOOL_NAME:
+                            # Answering a call we never advertised would reward a
+                            # hallucinated tool name with fabricated authority.
+                            messages.append({
+                                "role": "tool", "tool_call_id": cid,
+                                "content": f"Unknown tool: {fname}",
+                            })
+                            continue
+
+                        try:
+                            args = json.loads(call["function"]["arguments"] or "{}")
+                        except (ValueError, TypeError):
+                            args = {}
+                        query = _normalise_search_query(
+                            args.get("query") if isinstance(args, dict) else None)
+
+                        if not query or time.monotonic() > deadline:
+                            messages.append({
+                                "role": "tool", "tool_call_id": cid,
+                                "content": "Search unavailable. Answer from the sources already provided.",
+                            })
+                            continue
+
+                        if query.lower() in asked:
+                            # The loop's cheapest runaway is the same query again, and
+                            # each repeat costs an engine hit against a rate limit that
+                            # our own previous hit already tripped.
+                            messages.append({
+                                "role": "tool", "tool_call_id": cid,
+                                "content": "Already searched for this exact query. "
+                                           "Answer using the sources already provided.",
+                            })
+                            continue
+                        asked.add(query.lower())
+
+                        # Open the span before searching and close it after: the
+                        # query is known now, the sources are not, and this is what
+                        # lets the page show "Researching: <query>" while it waits
+                        # rather than a spinner that says nothing about the work.
+                        # defang first: the query is model-authored, and an embedded
+                        # close token would end the span early and let the rest of it
+                        # be read as answer prose.
+                        yield (RESEARCH_OPEN_TOKEN
+                               + defang_research_tokens(query) + "\n")
+
+                        found = _run_self_search(self, query, captured_request,
+                                                  captured_app, lang,
+                                                  next_index - 1, cited)
+                        if found is None:
+                            yield RESEARCH_CLOSE_TOKEN
+                            messages.append({
+                                "role": "tool", "tool_call_id": cid,
+                                "content": "No results. Answer from the sources already provided.",
+                            })
+                            continue
+
+                        context_str, sources, count = found
+                        # n is the index of the first fetched source, so the page can
+                        # align by number rather than by append order: the number the
+                        # model writes is the only thing tying a marker to a row, and
+                        # an alignment that drifts silently mislabels every citation.
+                        # Remote strings again: a page titled with our close token
+                        # would otherwise end this span before the sources arrived.
+                        yield (json.dumps({"s": _defang_sources(sources), "n": next_index},
+                                          ensure_ascii=False)
+                               + RESEARCH_CLOSE_TOKEN)
+
+                        for src_obj in sources:
+                            if isinstance(src_obj, dict) and isinstance(src_obj.get('u'), str):
+                                cited.add(src_obj['u'])
+                        next_index += count
+
+                        # Only the three fields the OpenAI tool protocol defines:
+                        # strict routers reject unknown keys, and a rejected request
+                        # here would surface as an answer that never arrives.
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": cid,
+                            "content": context_str,
+                        })
+
+                    rounds += 1
+                    if time.monotonic() > deadline:
+                        # Same shape as the round cap, deliberately: two exits that
+                        # build the final request differently means only one of them is
+                        # ever tested against the router, and the untested one is the
+                        # one that empties under load.
+                        yield from final_answer()
+                        return
 
             generator = stream_gemini if self.is_gemini else stream_openai_compatible
 
@@ -4480,7 +5403,7 @@ class SXNGPlugin(Plugin):
                     # through this same collector, so without the strip the whole chain
                     # of thought is stored and replayed as the answer on a cache hit.
                     # No-op when no markers are present, which is the common case.
-                    cache_answer(strip_reasoning_spans(''.join(collected)),
+                    cache_answer(strip_research_spans(strip_reasoning_spans(''.join(collected))),
                                  stream_status.get('finish_reason'))
                 return streamed
 
@@ -4743,6 +5666,8 @@ class SXNGPlugin(Plugin):
                 .replace("__JS_LANG__", js_lang) \
                 .replace("__JS_URLS__", js_urls) \
                 .replace("__JS_SOURCES__", js_sources) \
+                .replace("__RESEARCH_OPEN__", json.dumps(RESEARCH_OPEN_TOKEN)) \
+                .replace("__RESEARCH_CLOSE__", json.dumps(RESEARCH_CLOSE_TOKEN)) \
                 .replace("__B64_CONTEXT__", js_b64_context) \
                 .replace("__JS_Q__", js_q)
 

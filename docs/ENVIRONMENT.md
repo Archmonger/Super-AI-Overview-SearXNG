@@ -127,6 +127,57 @@ so every reload pays the generation again.
 Default `false`. Asks Ollama to unload the model when a stream finishes -- useful
 on a shared GPU, harmful for latency if the card is used repeatedly.
 
+## Self-directed web search
+
+Lets the model search this SearXNG instance itself, through native tool calling,
+instead of answering only from the context the page happened to supply. Off by
+default.
+
+### `LLM_SELF_WEB_SEARCH_TOOL`
+Default `false`. When on, the answer request advertises a single `web_search` tool
+and the plugin executes any call the model makes.
+
+**Native tool calling is required, and asserted rather than assumed.** On the
+first answer of a process, the plugin asks the endpoint to make a tool call. Only
+a response that actually contains a `tool_calls` array counts as support; a 400, a
+200 that ignores the field and writes prose, or a timeout all mean the feature
+stays off for that process. There is deliberately no prompt-engineered fallback: a
+model that was never trained to emit tool requests will happily *hallucinate*
+them, and the results it then "found" were never fetched -- which is worse than an
+instance that cannot search, because it looks like an instance that can.
+
+The probe costs one completion, so its verdict is cached per process against
+endpoint, model, provider and a hash of the key. Change any of those four in a
+running container and the next answer re-probes.
+
+The search runs through the same `SearchWithPlugins` path as a normal page view, so
+engines, tabs, rate limits and `LLM_TABS` all still apply -- the tool cannot reach
+an engine the instance itself would not use. Each round is bounded by a wall-clock
+budget; the loop lives inside the response generator, and a stream is served from
+one of a handful of blocking threads, so a model that will not stop searching holds
+a worker for the whole visit.
+
+What the visitor sees is a disclosure that reads **`Researching: <query>`** while
+the search runs and **`Researched: <query>`** when sources land, listing the hosts
+it added. It reuses the thinking region's markup on purpose: that class is already
+excluded from the copy walker and from what is stored in conversation history, so
+research furniture cannot leak into either.
+
+SearXNG's own limiter and the upstream engines' rate limits apply to these searches
+exactly as they do to page views. A burst of self-searches can therefore get an
+engine suspended for the query you were actually trying to answer; on an instance
+that also serves the public internet, weigh that before enabling.
+
+### `LLM_MAX_CONSECUTIVE_TOOL_CALLS`
+Default `2`, clamped to `1..6`. How many rounds of searching one answer may take.
+Each round is one completion plus one search, so this is also the multiplier on
+upstream cost and on engine hits. Raise it only for a private instance with a
+router that bills nothing.
+
+A repeated query is answered from the earlier results rather than searched again,
+and URLs the page already cites are excluded from the results so a source does not
+appear twice under two different numbers.
+
 ## Cache
 
 ### `LLM_CACHE_ENABLED`

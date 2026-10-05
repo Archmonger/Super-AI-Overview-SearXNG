@@ -37,6 +37,11 @@ const APPLYERS = [
     'apply.mjs', 'apply2.mjs', 'apply3.mjs', 'apply4.mjs',
     'th_apply.mjs', 'th_apply2.mjs', 'th_apply3.mjs', 'th_apply4.mjs',
     'cite_apply.mjs', 'tok_apply.mjs',
+    /* Self-directed web search: the server-side tool loop, then the client's
+       research-span machine. Order matters only in that both read the file the
+       previous one wrote; sws_js_apply recovers the reasoning markers from the
+       text th_apply already installed, so it must run after it. */
+    'sws_apply.mjs', 'sws_js_apply.mjs',
 ];
 /* Everything an applier may read besides live.py. thparts/ is copied whole:
    picking fragments out by name would break the build the day an applier starts

@@ -3,7 +3,9 @@
 A single-file SearXNG plugin that renders an AI answer card on search results: a
 streamed answer from an OpenAI-compatible endpoint, a self-contained markdown
 renderer, citation pills that collapse `[1][5]` into `(domain +1)`, a
-server-side answer cache, and a collapsible reasoning region.
+server-side answer cache, a collapsible reasoning region, and an optional tool
+loop that lets the model search the instance itself when the page's results fall
+short.
 
 The plugin is one Python file with no dependencies beyond SearXNG itself. Drop it
 in, point two environment variables at your gateway, and it registers its own
@@ -64,6 +66,27 @@ header) until they settle.
 `GET /ai-cached-answer` serves a stored answer so a repeated question costs a
 SQLite lookup instead of a model call.
 
+### When the results are not enough
+
+With `LLM_SELF_WEB_SEARCH_TOOL=true`, the answer request advertises one
+`web_search` tool. If the model calls it, the plugin runs the search through
+SearXNG's own `SearchWithPlugins` path -- the same engines, tabs and rate limits a
+normal page view honours -- appends the results as tool replies, and asks again.
+Citation numbering continues across rounds, so a fetched source becomes `[12]`
+rather than a second `[3]`, and URLs the page already cites are excluded from the
+results.
+
+While it works, the card shows a disclosure reading `Researching: <query>`, which
+becomes `Researched: <query>` with the added hosts once sources arrive. The span
+opens *before* the search, not after: a spinner that does not say what it is
+looking for is indistinguishable from a hang.
+
+Native tool calling is required and verified, not assumed. A probe asks the
+endpoint to make a call and only counts a real `tool_calls` array as support;
+otherwise the feature stays off. There is no prompt-engineered fallback on
+purpose -- a model that was never trained to emit tool requests will hallucinate
+them, and the sources it then "found" were never fetched.
+
 ### Security posture
 
 SearXNG ships **no Content-Security-Policy** on its search pages, so the inline
@@ -110,6 +133,8 @@ for the full reference with defaults and interactions.
 | `LLM_CACHE_MAX_ROWS` | `5000` | Row cap, so an unattended instance cannot grow the file forever |
 | `LLM_CACHE_DIR` | data path | Override the cache directory |
 | `LLM_OLLAMA_UNLOAD_AFTER` | `false` | Ask Ollama to unload the model when a stream ends |
+| `LLM_SELF_WEB_SEARCH_TOOL` | `false` | Let the model search this instance via native tool calling |
+| `LLM_MAX_CONSECUTIVE_TOOL_CALLS` | `2` | Search rounds one answer may take (clamped 1-6) |
 
 Two interactions worth knowing before you tune anything:
 
@@ -146,7 +171,7 @@ not catch a mistake here -- check the CSS as actually delivered to a browser.
 
 ```bash
 npm install          # jsdom, puppeteer, markdown-it, marked
-npm run test         # 15 deterministic suites, no instance required
+npm run test         # 16 deterministic suites, no instance required
 npm run test:py      # host unit tests (cache layer, reasoning-flag request body)
 ```
 
@@ -154,6 +179,27 @@ The suites need no SearXNG running: each builds a page from the plugin's own
 embedded assets or starts its own localhost server. `markdown-it` and `marked`
 are **oracles only** -- they exist to check our renderer against a reference
 implementation, and nothing imports them at runtime.
+
+Two further suites import the plugin as a module, so they run inside the
+container where `searx`, `flask` and `flask_babel` exist:
+
+```bash
+docker cp tests/python/unit.py     searxng:/tmp/unit.py
+docker cp tests/python/looptest.py searxng:/tmp/looptest.py
+docker cp ai_answers.py            searxng:/tmp/candidate.py
+for t in unit looptest; do
+  docker exec -u searxng -e PYTHONPATH=/usr/local/searxng searxng \
+    /usr/local/searxng/.venv/bin/python3 /tmp/$t.py /tmp/candidate.py
+done
+```
+
+`looptest.py` drives the search tool loop against a scripted upstream -- no
+network, no model -- covering two calls in one round, arguments fragmented
+mid-word, a failed search, an unknown tool name, and a repeated query. It exists
+because the loop once accumulated tool-call deltas into one dict while exporting
+a different one: the answer came back as zero bytes and litellm, Flask and the
+browser all reported success. Asserting on the wire is the only way that class of
+bug fails loudly.
 
 Suites read the committed `ai_answers.py` by default, so a green run is a green
 run about what ships. `SXA_PLUGIN=/path/to/candidate.py` points them at a build
@@ -177,6 +223,15 @@ false green once:
   half-written answer and conclude a working build renders nothing.
 - Gate assertions on their precondition. An answer that cited nothing yields zero
   badges, so the badge suite must skip rather than pass on an empty set.
+- When testing through a route, assert which module owns it. Importing
+  `searx.webapp` registers the *deployed* plugin, so a probe that posts to
+  `/ai-stream` after that import measures the installed file no matter which path
+  it loaded -- a whole round of A/B results said "no change" because of this.
+  Register the module under test yourself and assert `view.__module__`.
+- Script the fake transport by request shape, not by call count. The capability
+  probe and the stream share one connection; counting requests let the probe
+  consume the first round's scripted reply, which looked exactly like a tool loop
+  that refused to iterate.
 
 ## Limitations
 
