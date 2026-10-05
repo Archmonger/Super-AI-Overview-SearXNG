@@ -48,6 +48,10 @@
                 next_index = max(max_source_idx, len(cited)) + 1
                 asked = set()
                 rounds = 0
+                # Counts searches actually executed, not rounds. One completion can
+                # ask for four searches at once, so a round counter over-delivered: a
+                # setting of 2 permitted 4, which is what the name forbids.
+                searches_run = 0
                 deadline = time.monotonic() + WEB_SEARCH_BUDGET_SEC
 
                 def final_answer():
@@ -79,10 +83,14 @@
                     yield from _openai_once(asked_final, {}, "none")
 
                 while True:
-                    # "auto" advertises the tool and lets the model choose; the round
-                    # past the cap must not advertise a call it will not execute.
-                    last_round = rounds >= self.max_consecutive_tool_calls
-                    if last_round:
+                    # Two ceilings, and both are needed. searches_run counts what the
+                    # knob promises to bound -- searches actually executed -- while
+                    # WEB_SEARCH_MAX_ROUNDS_CAP bounds rounds, which the knob cannot:
+                    # a model that keeps returning already-searched queries executes
+                    # nothing, never exhausts the search budget, and would otherwise
+                    # loop while holding a serving thread.
+                    if (searches_run >= self.max_search_calls
+                            or rounds >= WEB_SEARCH_MAX_ROUNDS_CAP):
                         yield from final_answer()
                         return
 
@@ -148,7 +156,32 @@
                                            "Answer using the sources already provided.",
                             })
                             continue
+
+                        # Two checks gate the search, and their order is deliberate.
+                        #
+                        # The budget is checked per call, not per round: one completion
+                        # can ask for four searches at once, so a between-rounds check
+                        # let a setting of 2 execute 4. And it is checked before
+                        # asked.add(): a call refused for budget was never searched, so
+                        # recording it would make a later repeat answer "Already
+                        # searched" and send the model to sources it never received --
+                        # a fabricated refusal is worse than an honest one.
+                        #
+                        # Every call in `ordered` still gets a tool reply either way:
+                        # an unanswered tool call makes the next request
+                        # protocol-invalid, and this router answers that shape with an
+                        # empty completion, so trimming the list would trade a wrong
+                        # count for a blank answer.
+                        if searches_run >= self.max_search_calls:
+                            messages.append({
+                                "role": "tool", "tool_call_id": cid,
+                                "content": "Search budget reached. Answer now from the "
+                                           "sources already provided.",
+                            })
+                            continue
+
                         asked.add(query.lower())
+                        searches_run += 1
 
                         # Open the span before searching and close it after: the
                         # query is known now, the sources are not, and this is what

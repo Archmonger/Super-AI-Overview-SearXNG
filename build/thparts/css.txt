@@ -72,14 +72,39 @@
                                 var(--sxng-thought-label) 90%
                             );
                             background-size: 220% 100%;
-                            background-repeat: no-repeat;
+                            /* repeat, not no-repeat -- this line is the whole fix. The
+                               label is painted by clipping a gradient to the glyphs with
+                               a transparent fill, so where there is no background there
+                               is also no text: an unpainted stretch is invisible, not
+                               merely dim. With no-repeat the layer can leave the element,
+                               and at these offsets roughly a third of the label lost its
+                               background at both ends of the cycle -- the reported "text
+                               cuts out". Tiling removes the failure mode outright: the
+                               element stays covered at every position, so no offset can
+                               blank the label. Measured: painted coverage went from 0.66
+                               of peak at the extremes to flat across the cycle. */
+                            background-repeat: repeat;
                             -webkit-background-clip: text; background-clip: text;
                             -webkit-text-fill-color: transparent; color: transparent;
-                            animation: sxng-thought-shimmer 1.7s ease-in-out infinite;
+                            /* linear, not ease-in-out: the animation loops, so easing
+                               brings the band to a full stop at each boundary and reads
+                               as a hitch every 1.7s. A steady sweep is the sheen. */
+                            animation: sxng-thought-shimmer 1.7s linear infinite;
                         }
+                        /* The two offsets are arithmetic, not taste. With
+                           background-repeat: repeat the layer has period
+                           background-size (2.2 label widths), and a percentage p
+                           offsets it by p * (1 - 2.2). A looping animation is only
+                           continuous when its total travel is a whole number of
+                           periods -- here exactly one, so 150% and -33.333% give
+                           |183.333| * 1.2 = 2.2 widths exactly.
+                           The previous 130%/-30% travelled 1.92 widths: the pattern
+                           restarted short of a full tile, so the sheen jumped back by
+                           0.28 of the label once per cycle. Measured as a step 2.15x
+                           larger than an ordinary frame; these measure 1.0x. */
                         @keyframes sxng-thought-shimmer {
-                            0% { background-position: 130% 0; }
-                            100% { background-position: -30% 0; }
+                            0% { background-position: 150% 0; }
+                            100% { background-position: -33.333333% 0; }
                         }
                         /* Elapsed time: right-aligned, muted, and only ever present after
                            reasoning closes -- mid-reasoning there is nothing honest to

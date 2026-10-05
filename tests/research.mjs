@@ -43,7 +43,11 @@ const SRC = (u, t, s) => ({ u, t, s, f: '/favicon_proxy?authority=' + u.split('/
 const PAUSE = '@@PAUSE@@';
 const PAUSE_MS = 1500;
 
-function serve({ chunks, hits = { n: 0, bodies: [] }, delay = 6 }) {
+/* theme is a parameter because the sheen is painted differently per palette -- the
+   dark shimmer token is an opaque #e8e8e8 while the light one is a 0.28-alpha
+   wash -- so a pixel measurement that only ever runs in one theme can go blind to
+   a regression in the other. */
+function serve({ chunks, hits = { n: 0, bodies: [] }, delay = 6, theme = 'theme-dark' }) {
     const srv = http.createServer((req, res) => {
         if (req.method === 'POST' && req.url.startsWith('/ai-stream')) {
             hits.n++;
@@ -74,7 +78,7 @@ function serve({ chunks, hits = { n: 0, bodies: [] }, delay = 6 }) {
         }
         if (req.url.startsWith('/ai-cached-answer')) { res.writeHead(404); return res.end('gone'); }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(WRAP(cardHtml({ context: 'ctx' }), 'theme-dark'));
+        res.end(WRAP(cardHtml({ context: 'ctx' }), theme));
     });
     return srv;
 }
@@ -90,6 +94,118 @@ async function load(srv, ready) {
     await page.waitForFunction(ready, { timeout: 15000 }).catch(() => {});
     await new Promise(r => setTimeout(r, 300));
     return { page, errors, browser, srv };
+}
+
+/* Painted coverage through the whole shimmer cycle.
+
+   The label is painted by clipping a gradient to the glyphs with a transparent
+   fill, so where the gradient is not, the text is not: an unpainted stretch is
+   invisible, not merely dim. The property that catches it is translation
+   invariance -- a tiled (background-repeat: repeat) gradient merely shifts under
+   the glyphs, so the number of pixels differing from the panel cannot vary much
+   across the cycle. With no-repeat the layer slides off the element instead and
+   the count falls: measured 0.66 of peak on the shipped build against ~0.99 here.
+
+   The baseline is the median luminance of the crop and the comparison is an
+   ABSOLUTE difference, deliberately. The dark palette paints the label brighter
+   than its background and the light palette darker; a one-sided test measured
+   zero pixels in theme-light and would have passed vacuously on the broken build.
+   Counting brightness rather than any-ink is also deliberate: an ink-presence test
+   stayed flat even on the broken build, because the dot and chevron in the same
+   row mask the gap.
+
+   Phases are stepped by hand and every animation in the subtree is paused -- not
+   just the shimmer. The entry fade and the dot pulse run on real time, and leaving
+   them running drifts the count between samples: an earlier draft measured a noise
+   floor larger than its own signal and reported a confident 10.4x discontinuity
+   that did not exist. */
+const PHASES = 7;
+async function shimmerCoverage(page) {
+    const coverage = [];
+    for (let i = 0; i <= PHASES; i++) {
+        const geo = await page.evaluate((f) => {
+            for (const a of document.getAnimations({ subtree: true })) a.pause();
+            const a = document.getAnimations({ subtree: true })
+                .find(x => x.animationName === 'sxng-thought-shimmer');
+            if (a && a.effect) {
+                a.currentTime = (a.effect.getTiming().duration || 1700) * f;
+            }
+            const el = document.querySelector('details.sxng-reasoning-live summary');
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return { x: r.x, y: r.y, w: r.width, h: r.height, anim: !!a };
+        }, i / PHASES);
+        if (!geo || !geo.anim || geo.w < 20) break;
+        const png = await page.screenshot({ clip: { x: geo.x, y: geo.y, width: geo.w, height: geo.h } });
+        coverage.push(await page.evaluate(async (b64) => {
+            const img = new Image();
+            await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = 'data:image/png;base64,' + b64; });
+            const c = document.createElement('canvas');
+            c.width = img.width; c.height = img.height;
+            const ctx = c.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(img, 0, 0);
+            const px = ctx.getImageData(0, 0, c.width, c.height).data;
+            const lum = new Float64Array(px.length / 4);
+            for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+                lum[j] = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+            }
+            const sorted = Array.from(lum).sort((x, y) => x - y);
+            const panel = sorted[Math.floor(sorted.length * 0.5)];
+            /* The band the label occupies; the dot at the head of the row pulses on
+               its own clock and would move the count independently. */
+            const y0 = Math.floor(c.height * 0.25), y1 = Math.max(y0 + 1, Math.floor(c.height * 0.8));
+            /* Pixels standing clear of the card. Total contrast "mass" was tried
+               first and is the wrong invariant: the sheen works by brightening the
+               text, so mass legitimately rises and falls as the band travels and
+               cannot be held flat. The count is what stays flat for a tiled sheen and
+               collapses when a stretch loses its background -- 0.99 fixed against
+               0.59 broken. The cutoff is against the MEDIAN luminance of the crop
+               rather than a corner pixel, and compared with abs(), because the dark
+               palette paints the label brighter than its card and the light palette
+               darker: a one-sided test measured zero standing pixels in light and
+               would have passed vacuously on the broken build. */
+            let standing = 0;
+            for (let y = y0; y < y1; y++) {
+                for (let x = 0; x < c.width; x++) {
+                    const i = (y * c.width + x) * 4;
+                    if (px[i + 3] <= 10) continue;
+                    if (Math.abs(lum[y * c.width + x] - panel) > 40) standing++;
+                }
+            }
+            return standing;
+        }, png.toString('base64')));
+    }
+    return coverage;
+}
+
+function reportCoverage(theme, coverage) {
+    if (coverage.length < PHASES || !(Math.max(...coverage) > 0)) {
+        ok(false, `shimmer observable for the coverage measurement (${theme})`,
+            `sampled ${coverage.length} phases, max=${coverage.length ? Math.max(...coverage) : 0}`);
+        return;
+    }
+    const lo = Math.min(...coverage), hi = Math.max(...coverage);
+    /* Every phase must hold ink. An unpainted glyph pixel contributes exactly
+       nothing to the mass while a merely dim one still contributes, so the trough
+       is what shows the defect: measured 0.589 in dark on the broken build against
+       0.99 on the fix, a wide margin rather than a coin flip. */
+    ok(lo / hi > 0.8, `label stays painted through the whole shimmer (${theme})`,
+        `min=${lo} max=${hi} ratio=${(lo / hi).toFixed(3)}`);
+}
+
+/* The light palette cannot be held to the same pixel bar, and pretending
+   otherwise would be theatre: its shimmer token is a 0.28-alpha wash over white,
+   so the label's contrast against the card is already small and losing it changes
+   the measurement very little. Measured honestly, the trough ratio is 0.751 on
+   the fix and 0.723 on the broken build -- no threshold separates them, and any
+   number chosen here would be tuned to those two artifacts rather than to the
+   property. What light CAN assert, and what the dark run cannot because a bright
+   token hides it, is that the label is genuinely painted at all. */
+function reportLightVisibility(coverage) {
+    const lo = Math.min(...coverage), hi = Math.max(...coverage);
+    ok(coverage.length >= PHASES && lo > 0,
+        'label is painted (not invisible) at every phase of the light sheen',
+        `min=${lo} max=${hi}`);
 }
 
 /* Done means the terminal cursor is gone -- it is re-attached whenever the
@@ -372,6 +488,27 @@ const snapshot = () => {
     ok(/Researching/.test((live || {}).pseudo || ''), 'label drawn as generated content (not copyable text)', (live || {}).pseudo);
     ok((live || {}).durationSet === false, 'no duration stamped while still running');
 
+    /* Painted coverage through the whole shimmer cycle.
+
+       The label is painted by clipping a gradient to the glyphs with a transparent
+       fill, so where the gradient is not, the text is not: an unpainted stretch is
+       invisible, not merely dim. The property that catches it is translation
+       invariance -- a tiled (background-repeat: repeat) gradient merely shifts
+       under the glyphs, so the number of pixels brighter than the panel cannot vary
+       much across the cycle. With no-repeat the layer slides off the element
+       instead, and the count falls: measured 0.66 of peak on the shipped build
+       against 0.99 here, at the same threshold. Counting brightness rather than
+       any-ink is deliberate -- an ink-presence test stayed flat even on the broken
+       build, because the dot and chevron in the same row mask the gap.
+
+       Phases are stepped by hand, and every animation in the subtree is paused --
+       not just the shimmer. The entry fade and the dot pulse run on real time, and
+       leaving them running drifts the pixel count between samples: an earlier draft
+       of this measurement produced a noise floor larger than its own signal, which
+       is how it reported a confident 10.4x discontinuity that did not exist. */
+    const coverage = await shimmerCoverage(page);
+    reportCoverage('dark', coverage);
+
     await page.waitForFunction(() => !document.querySelector('.sxng-reasoning-live'), { timeout: 12000 }).catch(() => {});
     await new Promise(r => setTimeout(r, 400));
     const done = await page.evaluate(snapshot);
@@ -379,6 +516,40 @@ const snapshot = () => {
     ok(!!(done.blocks[0] || {}).duration, 'duration stamped at completion');
     ok(done.text.includes('Preamble.') && done.text.includes('trailing'), 'prose intact across the pause', done.text.slice(0, 60));
     ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+    await browser.close();
+}
+
+/* ---------- 7b. the same measurement in the light palette ----------
+   Not a duplicate for coverage's sake. The two palettes paint the sheen from
+   different tokens -- opaque #e8e8e8 against a dark card, a 0.28-alpha wash
+   against a white one -- so the coverage ratio differs by palette, and a test
+   that only ran dark stayed green while the live site (which renders light) was
+   the one users saw. This is the palette that caught my own one-sided baseline. */
+{
+    console.log('\n=== LIVE STATE, LIGHT PALETTE ===');
+    const chunks = [
+        'Preamble. ',
+        RESEARCH_OPEN + 'light palette query\n',
+        PAUSE,
+        JSON.stringify({ s: [SRC('https://light.example/1', 'Light title', 'snip')], n: 3 }) + RESEARCH_CLOSE,
+        ' trailing [3].',
+    ];
+    const srv = serve({ chunks, theme: 'theme-light' });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const browser = await puppeteer.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.setViewport({ width: 1100, height: 900 });
+    await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => {
+        const d = document.getElementById('sxng-stream-data');
+        const el = d && d.querySelector('details.sxng-reasoning.sxng-reasoning-live');
+        return !!(el && /light palette query/.test(el.querySelector('summary').getAttribute('data-live-label') || ''));
+    }, { timeout: 6000 }).catch(() => {});
+
+    reportLightVisibility(await shimmerCoverage(page));
+    ok(errors.length === 0, 'no page errors (light)', errors.slice(0, 2).join('|'));
     await browser.close();
 }
 

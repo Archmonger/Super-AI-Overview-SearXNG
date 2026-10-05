@@ -353,8 +353,8 @@ try:
     # ---------------------------------------------------------------- case 7
     print("\n=== round cap: final request forbids the tool and asks for an answer ===")
     search_calls.clear()
-    real_max = plg.max_consecutive_tool_calls
-    plg.max_consecutive_tool_calls = 1
+    real_max = plg.max_search_calls
+    plg.max_search_calls = 1
     capped = FakeConn(rounds=[
         search_round([(0, "call_a", "web_search", [q("first query")])]),
         answer_round("Answered after the cap."),
@@ -363,7 +363,7 @@ try:
     m._run_self_search = make_search()
     m._TOOL_SUPPORT_CACHE.clear()
     code7, raw7 = run_post(BASE)
-    plg.max_consecutive_tool_calls = real_max
+    plg.max_search_calls = real_max
     ck("answer delivered after the cap", "Answered after the cap" in raw7, raw7[:60])
     ck("no completion beyond the cap", capped.stream_n == 2, capped.stream_n)
     final7 = capped.requests[-1] if len(capped.requests) > 1 else {}
@@ -410,6 +410,118 @@ try:
     msgs8 = fin8.get('messages') or []
     ck("deadline exit also asks for an answer",
        bool(msgs8) and 'search limit' in (msgs8[-1].get('content') or '').lower(), msgs8[-1:])
+
+    # ---------------------------------------------------------------- case 9
+    print("\n=== call budget: ONE round asking for four searches at once ===")
+    # The reported fault exactly: LLM_MAX_CONSECUTIVE_TOOL_CALLS=2 followed by four
+    # "Researched:" disclosures. No sequence of single-call rounds reproduces it --
+    # the counter advanced per round, so one round returning four parallel calls
+    # spent four searches on a budget of two. That is the shape this case pins.
+    search_calls.clear()
+    # Named for what it bounds, because the counter used to live on a rounds
+    # attribute -- which is precisely what made the knob lie about parallel calls.
+    ck("the knob is named for searches, not rounds", hasattr(plg, 'max_search_calls'),
+       [n for n in dir(plg) if 'search' in n or 'tool' in n or 'round' in n])
+    real_calls = plg.max_search_calls
+    plg.max_search_calls = 2
+    quad = FakeConn(rounds=[
+        search_round([
+            (0, "q0", "web_search", [q("query zero")]),
+            (1, "q1", "web_search", [q("query one")]),
+            (2, "q2", "web_search", [q("query two")]),
+            (3, "q3", "web_search", [q("query three")]),
+        ]),
+        answer_round("Answered after the budget ran out."),
+    ])
+    m._get_streaming_connection = lambda url: (quad, '/v1/chat/completions')
+    m._run_self_search = make_search()
+    m._TOOL_SUPPORT_CACHE.clear()
+    code9, raw9 = run_post(BASE)
+    plg.max_search_calls = real_calls
+    ck("at most max_search_calls searches executed", len(search_calls) == 2,
+       [s['query'] for s in search_calls])
+    ck("exactly two disclosures, not four", raw9.count(O) == 2 and raw9.count(C) == 2,
+       (raw9.count(O), raw9.count(C)))
+    ck("the budget stopped it, not the answer", quad.stream_n == 2, quad.stream_n)
+    ck("answer still delivered", "Answered after the budget" in raw9, raw9[:60])
+    # The constraint that makes this fix non-trivial: every tool call in the
+    # assistant turn needs a reply, and an unanswered call makes the next request
+    # protocol-invalid -- which this router answers with an empty completion. So the
+    # refused calls must be answered, not dropped.
+    fin9 = quad.requests[-1] if len(quad.requests) > 1 else {}
+    msgs9 = fin9.get('messages') or []
+    asst9 = [x for x in msgs9 if x.get('tool_calls')]
+    ck("assistant turn still lists all four calls",
+       bool(asst9) and len(asst9[0]['tool_calls']) == 4,
+       [len(a['tool_calls']) for a in asst9])
+    replies9 = [x for x in msgs9 if x.get('role') == 'tool']
+    ids_replied = sorted(x.get('tool_call_id') for x in replies9)
+    ck("every call received a tool reply",
+       ids_replied == ['q0', 'q1', 'q2', 'q3'], ids_replied)
+    ck("the two refused calls were refused explicitly",
+       sum(1 for x in replies9
+           if 'budget reached' in (x.get('content') or '').lower()) == 2,
+       [(x.get('tool_call_id'), (x.get('content') or '')[:28]) for x in replies9])
+    # Executed replies carry source rows; refused ones carry the budget notice.
+    # Asserted by content rather than by the number a row starts with, because
+    # numbering continues across calls and asserting [2]/[3] here would just be
+    # restating one particular fake result.
+    ck("the two executed calls carried sources",
+       sum(1 for x in replies9 if 'Title' in (x.get('content') or '')
+           and 'budget' not in (x.get('content') or '').lower()) == 2,
+       [(x.get('tool_call_id'), (x.get('content') or '')[:28]) for x in replies9])
+    ck("source numbering continued across the two executed calls",
+       any('[2]' in (x.get('content') or '') for x in replies9)
+       and any('[4]' in (x.get('content') or '') for x in replies9),
+       [(x.get('tool_call_id'), (x.get('content') or '')[:14]) for x in replies9])
+    # One disclosure per executed search, and only the queries that really ran are
+    # named -- an empty "Researched:" row would advertise a fetch that never
+    # happened, which is the failure the no-results case already guards.
+    ck("one disclosure per executed search", raw9.count(O) == len(search_calls),
+       (raw9.count(O), len(search_calls)))
+    labelled9 = [seg.split(chr(10))[0] for seg in raw9.split(O)[1:]]
+    ck("only the two executed queries are disclosed",
+       len(labelled9) == 2 and 'query zero' in labelled9[0]
+       and 'query one' in labelled9[1],
+       labelled9)
+
+    # ---------------------------------------------------------------- case 10
+    print("\n=== knob parsing: clamp, invalid value, absent value ===")
+    # Driven through the shipped _load_config, not by asserting the constants:
+    # constants stay green while a parser that ignores them keeps shipping.
+    import os as _os
+    _KEY = 'LLM_MAX_CONSECUTIVE_TOOL_CALLS'
+    real_env = _os.environ.get(_KEY)
+    try:
+        # None means "key absent", which is the default path rather than a value.
+        for _val, _want, _why in [
+            ('1', 1, 'low bound honoured'),
+            ('3', 3, 'value inside the range used as given'),
+            ('0', 1, 'zero clamped up -- a zero budget would never search at all'),
+            ('-5', 1, 'negative clamped up'),
+            ('99', 6, 'clamped to the cap, since this multiplies engine hits per request'),
+            ('nonsense', 2, 'unparseable falls back to the default'),
+            ('', 2, 'empty string falls back to the default'),
+            (None, 2, 'absent falls back to the default'),
+        ]:
+            if _val is None:
+                _os.environ.pop(_KEY, None)
+            else:
+                _os.environ[_KEY] = _val
+            plg._load_config()
+            ck("env %r -> %d (%s)" % (_val, _want, _why),
+               plg.max_search_calls == _want, plg.max_search_calls)
+    finally:
+        if real_env is None:
+            _os.environ.pop(_KEY, None)
+        else:
+            _os.environ[_KEY] = real_env
+        plg._load_config()
+    # Restoring matters beyond hygiene: every later case in this file runs with the
+    # ambient setting, and a leaked clamp would silently change what they measure.
+    ck("ambient value restored after the sweep",
+       plg.max_search_calls == (int(real_env) if real_env else 2),
+       plg.max_search_calls)
 
 except Exception:
     import traceback; traceback.print_exc(); F += 1

@@ -50,14 +50,22 @@ const configLines = `
         # decision rather than a surprise.
         self.self_web_search = os.getenv('LLM_SELF_WEB_SEARCH_TOOL', 'false').lower().strip() in ('true', '1', 'yes', 'on')
         try:
-            _rounds = int(os.getenv('LLM_MAX_CONSECUTIVE_TOOL_CALLS', WEB_SEARCH_MAX_ROUNDS_DEFAULT))
+            _calls = int(os.getenv('LLM_MAX_CONSECUTIVE_TOOL_CALLS', WEB_SEARCH_MAX_CALLS_DEFAULT))
         except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_CONSECUTIVE_TOOL_CALLS value. Enforcing default ({WEB_SEARCH_MAX_ROUNDS_DEFAULT}).")
-            _rounds = WEB_SEARCH_MAX_ROUNDS_DEFAULT
+            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_CONSECUTIVE_TOOL_CALLS value. Enforcing default ({WEB_SEARCH_MAX_CALLS_DEFAULT}).")
+            _calls = WEB_SEARCH_MAX_CALLS_DEFAULT
         # Clamped rather than trusted: this number multiplies completions and
-        # engine hits inside a single request, and an absurd value is a typo
-        # far more often than an intention.
-        self.max_consecutive_tool_calls = max(1, min(WEB_SEARCH_MAX_ROUNDS_CAP, _rounds))`;
+        # engine hits inside a single request, and an absurd value is a typo far
+        # more often than an intention.
+        #
+        # It counts SEARCHES EXECUTED, which is what the variable's name promises.
+        # Counting rounds instead did not deliver that: a model may answer one
+        # round with four parallel calls, so a setting of 2 permitted 4 searches --
+        # observed live. Rounds get their own ceiling underneath this one
+        # (WEB_SEARCH_MAX_ROUNDS_CAP) because calls alone cannot bound the loop: a
+        # model that keeps returning already-searched queries executes nothing and
+        # so never exhausts a call budget.
+        self.max_search_calls = max(1, min(WEB_SEARCH_MAX_CALLS_CAP, _calls))`;
 src = mustReplace(src, envAnchor, envAnchor + configLines, 'config');
 
 /* ---- 3. route: capture the request before the context goes away ---- */

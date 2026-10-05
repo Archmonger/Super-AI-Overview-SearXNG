@@ -57,6 +57,54 @@ console.log('\n--- source: style block ---');
         'elapsed time is generated content (data-thought-duration)');
     ok(/@keyframes sxng-thought-shimmer/.test(ICSS), 'shimmer keyframes defined');
     ok(/@keyframes sxng-thought-pulse/.test(ICSS), 'pulse keyframes defined');
+    /* The sheen paints text by clipping a gradient to the glyphs with a transparent
+       fill, so "no background here" and "no text here" are the same event: an
+       unpainted stretch of label is invisible, not merely dim. With
+       background-repeat: no-repeat the layer can leave the element, and any
+       animation offset outside 0%-100% guarantees that it does. Measured on the
+       shipped build: painted coverage fell to 0.66 of peak at both ends of the
+       cycle -- about a third of the label vanishing, twice a second, which is the
+       "text cuts out" this was reported for. So if the offsets leave the safe
+       range, the layer has to tile. */
+    {
+        const liveStart = ICSS.indexOf('.sxng-reasoning-live summary::before {');
+        const rule = ICSS.slice(liveStart, ICSS.indexOf('}', liveStart));
+        const kfStart = ICSS.indexOf('@keyframes sxng-thought-shimmer');
+        /* Two rules, so two closing braces: slicing at the first would only see
+           the 0% keyframe and the range check would be computed from one number. */
+        const kf = ICSS.slice(kfStart, ICSS.indexOf('}', ICSS.indexOf('}', kfStart) + 1) + 1);
+        const positions = [...kf.matchAll(/background-position:\s*(-?[\d.]+)%/g)]
+            .map(m => parseFloat(m[1]));
+        ok(positions.length >= 2, 'shimmer animates background-position across two keyframes',
+            JSON.stringify(positions));
+        const leavesRange = positions.some(p => p < 0 || p > 100);
+        if (leavesRange) {
+            ok(/background-repeat:\s*repeat/.test(rule),
+                'sheen tiles when its offsets leave 0%-100% (no-repeat blanks the label)',
+                rule.match(/background-repeat:[^;]*/) ? rule.match(/background-repeat:[^;]*/)[0] : 'no background-repeat declared');
+        }
+        /* A looping shimmer must travel a whole number of tiles. With
+           background-repeat: repeat the layer's period is background-size, and a
+           percentage p offsets it by p * (1 - size); travel that is not a multiple of
+           the period makes the pattern restart out of phase, so the sheen visibly
+           jumps once per cycle. The shipped offsets travelled 0.87 tiles -- measured
+           as a step 2.15x an ordinary frame -- and are fixed to exactly one. */
+        {
+            const sizeMatch = rule.match(/background-size:\s*([\d.]+)%/);
+            const size = sizeMatch ? parseFloat(sizeMatch[1]) / 100 : null;
+            if (size && positions.length >= 2) {
+                const travel = Math.abs(positions[0] - positions[1]) * Math.abs(1 - size) / 100;
+                const tiles = travel / size;
+                ok(Math.abs(tiles - Math.round(tiles)) < 0.01,
+                    'shimmer travels a whole number of tiles so the loop does not jump',
+                    `travel=${travel.toFixed(3)}W tiles=${tiles.toFixed(3)} (background-size ${size}W)`);
+            }
+        }
+        /* The transparent fill is what makes an unpainted stretch invisible rather
+           than merely dark, so these three declarations have to be read together. */
+        ok(/-webkit-text-fill-color:\s*transparent/.test(rule), 'sheen sets a transparent text fill');
+        ok(/background-clip:\s*text/.test(rule), 'sheen clips its background to the glyphs');
+    }
     ok(/@media \(prefers-reduced-motion: reduce\)/.test(ICSS), 'reduced-motion block present');
     /* A reduced-motion user gets animation:none; if the sheen is implemented as a
        clipped gradient with a transparent text fill, killing the animation without

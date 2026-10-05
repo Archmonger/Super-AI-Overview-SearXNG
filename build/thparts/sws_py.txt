@@ -29,13 +29,22 @@ _RESEARCH_SPAN_RE = re.compile(
 )
 
 # Containment, not tidiness. This loop runs inside the streaming generator, and
-# granian serves the response from one of a handful of blocking threads: a
-# model that keeps asking to search, or an engine that stalls, pins a worker for
-# as long as it is allowed to. The round cap and the wall-clock budget are what
-# make that bounded; the numbers are generous because the honest failure mode of
-# cutting a search short is a worse answer, not an error.
+# granian serves the response from one of a handful of blocking threads: a model
+# that keeps asking to search, or an engine that stalls, pins a worker for as long
+# as it is allowed to. These limits are what make that bounded; the numbers are
+# generous because the honest failure mode of cutting a search short is a worse
+# answer, not an error.
+#
+# Two limits, because they bound different things and a model can blow either
+# alone. LLM_MAX_CONSECUTIVE_TOOL_CALLS bounds SEARCHES EXECUTED -- what its name
+# promises. It cannot bound that alone: a model may answer one round with four
+# parallel calls, so rounds need their own ceiling, and a model that repeats an
+# already-searched query executes nothing and so cannot be stopped by the call
+# budget. WEB_SEARCH_MAX_ROUNDS_CAP is that backstop: invisible in normal use,
+# and the only thing between a stubborn model and a held serving thread.
 WEB_SEARCH_BUDGET_SEC = 25.0
-WEB_SEARCH_MAX_ROUNDS_DEFAULT = 2
+WEB_SEARCH_MAX_CALLS_DEFAULT = 2
+WEB_SEARCH_MAX_CALLS_CAP = 6
 WEB_SEARCH_MAX_ROUNDS_CAP = 6
 WEB_SEARCH_QUERY_CHARS = 200
 WEB_SEARCH_RESULTS_PER_ROUND = 6

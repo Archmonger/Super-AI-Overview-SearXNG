@@ -64,7 +64,8 @@ except AttributeError:
     ck("captured missing attr raises", True)
 
 ck("budget positive", m.WEB_SEARCH_BUDGET_SEC > 0)
-ck("round cap sane", 1 <= m.WEB_SEARCH_MAX_ROUNDS_DEFAULT <= m.WEB_SEARCH_MAX_ROUNDS_CAP <= 8)
+ck("call budget sane", 1 <= m.WEB_SEARCH_MAX_CALLS_DEFAULT <= m.WEB_SEARCH_MAX_CALLS_CAP <= 8)
+ck("round backstop still bounds rounds", 1 <= m.WEB_SEARCH_MAX_ROUNDS_CAP <= 8)
 ck("schema names tool", m.WEB_SEARCH_TOOL_SCHEMA["function"]["name"] == m.WEB_SEARCH_TOOL_NAME)
 ck("schema requires query", m.WEB_SEARCH_TOOL_SCHEMA["function"]["parameters"]["required"] == ["query"])
 

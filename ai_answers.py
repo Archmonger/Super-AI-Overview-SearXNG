@@ -84,13 +84,22 @@ _RESEARCH_SPAN_RE = re.compile(
 )
 
 # Containment, not tidiness. This loop runs inside the streaming generator, and
-# granian serves the response from one of a handful of blocking threads: a
-# model that keeps asking to search, or an engine that stalls, pins a worker for
-# as long as it is allowed to. The round cap and the wall-clock budget are what
-# make that bounded; the numbers are generous because the honest failure mode of
-# cutting a search short is a worse answer, not an error.
+# granian serves the response from one of a handful of blocking threads: a model
+# that keeps asking to search, or an engine that stalls, pins a worker for as long
+# as it is allowed to. These limits are what make that bounded; the numbers are
+# generous because the honest failure mode of cutting a search short is a worse
+# answer, not an error.
+#
+# Two limits, because they bound different things and a model can blow either
+# alone. LLM_MAX_CONSECUTIVE_TOOL_CALLS bounds SEARCHES EXECUTED -- what its name
+# promises. It cannot bound that alone: a model may answer one round with four
+# parallel calls, so rounds need their own ceiling, and a model that repeats an
+# already-searched query executes nothing and so cannot be stopped by the call
+# budget. WEB_SEARCH_MAX_ROUNDS_CAP is that backstop: invisible in normal use,
+# and the only thing between a stubborn model and a held serving thread.
 WEB_SEARCH_BUDGET_SEC = 25.0
-WEB_SEARCH_MAX_ROUNDS_DEFAULT = 2
+WEB_SEARCH_MAX_CALLS_DEFAULT = 2
+WEB_SEARCH_MAX_CALLS_CAP = 6
 WEB_SEARCH_MAX_ROUNDS_CAP = 6
 WEB_SEARCH_QUERY_CHARS = 200
 WEB_SEARCH_RESULTS_PER_ROUND = 6
@@ -904,14 +913,39 @@ INTERACTIVE_CSS = '''
                                 var(--sxng-thought-label) 90%
                             );
                             background-size: 220% 100%;
-                            background-repeat: no-repeat;
+                            /* repeat, not no-repeat -- this line is the whole fix. The
+                               label is painted by clipping a gradient to the glyphs with
+                               a transparent fill, so where there is no background there
+                               is also no text: an unpainted stretch is invisible, not
+                               merely dim. With no-repeat the layer can leave the element,
+                               and at these offsets roughly a third of the label lost its
+                               background at both ends of the cycle -- the reported "text
+                               cuts out". Tiling removes the failure mode outright: the
+                               element stays covered at every position, so no offset can
+                               blank the label. Measured: painted coverage went from 0.66
+                               of peak at the extremes to flat across the cycle. */
+                            background-repeat: repeat;
                             -webkit-background-clip: text; background-clip: text;
                             -webkit-text-fill-color: transparent; color: transparent;
-                            animation: sxng-thought-shimmer 1.7s ease-in-out infinite;
+                            /* linear, not ease-in-out: the animation loops, so easing
+                               brings the band to a full stop at each boundary and reads
+                               as a hitch every 1.7s. A steady sweep is the sheen. */
+                            animation: sxng-thought-shimmer 1.7s linear infinite;
                         }
+                        /* The two offsets are arithmetic, not taste. With
+                           background-repeat: repeat the layer has period
+                           background-size (2.2 label widths), and a percentage p
+                           offsets it by p * (1 - 2.2). A looping animation is only
+                           continuous when its total travel is a whole number of
+                           periods -- here exactly one, so 150% and -33.333% give
+                           |183.333| * 1.2 = 2.2 widths exactly.
+                           The previous 130%/-30% travelled 1.92 widths: the pattern
+                           restarted short of a full tile, so the sheen jumped back by
+                           0.28 of the label once per cycle. Measured as a step 2.15x
+                           larger than an ordinary frame; these measure 1.0x. */
                         @keyframes sxng-thought-shimmer {
-                            0% { background-position: 130% 0; }
-                            100% { background-position: -30% 0; }
+                            0% { background-position: 150% 0; }
+                            100% { background-position: -33.333333% 0; }
                         }
                         /* Elapsed time: right-aligned, muted, and only ever present after
                            reasoning closes -- mid-reasoning there is nothing honest to
@@ -4463,14 +4497,22 @@ class SXNGPlugin(Plugin):
         # decision rather than a surprise.
         self.self_web_search = os.getenv('LLM_SELF_WEB_SEARCH_TOOL', 'false').lower().strip() in ('true', '1', 'yes', 'on')
         try:
-            _rounds = int(os.getenv('LLM_MAX_CONSECUTIVE_TOOL_CALLS', WEB_SEARCH_MAX_ROUNDS_DEFAULT))
+            _calls = int(os.getenv('LLM_MAX_CONSECUTIVE_TOOL_CALLS', WEB_SEARCH_MAX_CALLS_DEFAULT))
         except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_CONSECUTIVE_TOOL_CALLS value. Enforcing default ({WEB_SEARCH_MAX_ROUNDS_DEFAULT}).")
-            _rounds = WEB_SEARCH_MAX_ROUNDS_DEFAULT
+            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_CONSECUTIVE_TOOL_CALLS value. Enforcing default ({WEB_SEARCH_MAX_CALLS_DEFAULT}).")
+            _calls = WEB_SEARCH_MAX_CALLS_DEFAULT
         # Clamped rather than trusted: this number multiplies completions and
-        # engine hits inside a single request, and an absurd value is a typo
-        # far more often than an intention.
-        self.max_consecutive_tool_calls = max(1, min(WEB_SEARCH_MAX_ROUNDS_CAP, _rounds))
+        # engine hits inside a single request, and an absurd value is a typo far
+        # more often than an intention.
+        #
+        # It counts SEARCHES EXECUTED, which is what the variable's name promises.
+        # Counting rounds instead did not deliver that: a model may answer one
+        # round with four parallel calls, so a setting of 2 permitted 4 searches --
+        # observed live. Rounds get their own ceiling underneath this one
+        # (WEB_SEARCH_MAX_ROUNDS_CAP) because calls alone cannot bound the loop: a
+        # model that keeps returning already-searched queries executes nothing and
+        # so never exhausts a call budget.
+        self.max_search_calls = max(1, min(WEB_SEARCH_MAX_CALLS_CAP, _calls))
         
         preset_url = preset['url']
         if preset_url and '{model}' in preset_url:
@@ -5196,6 +5238,10 @@ class SXNGPlugin(Plugin):
                 next_index = max(max_source_idx, len(cited)) + 1
                 asked = set()
                 rounds = 0
+                # Counts searches actually executed, not rounds. One completion can
+                # ask for four searches at once, so a round counter over-delivered: a
+                # setting of 2 permitted 4, which is what the name forbids.
+                searches_run = 0
                 deadline = time.monotonic() + WEB_SEARCH_BUDGET_SEC
 
                 def final_answer():
@@ -5227,10 +5273,14 @@ class SXNGPlugin(Plugin):
                     yield from _openai_once(asked_final, {}, "none")
 
                 while True:
-                    # "auto" advertises the tool and lets the model choose; the round
-                    # past the cap must not advertise a call it will not execute.
-                    last_round = rounds >= self.max_consecutive_tool_calls
-                    if last_round:
+                    # Two ceilings, and both are needed. searches_run counts what the
+                    # knob promises to bound -- searches actually executed -- while
+                    # WEB_SEARCH_MAX_ROUNDS_CAP bounds rounds, which the knob cannot:
+                    # a model that keeps returning already-searched queries executes
+                    # nothing, never exhausts the search budget, and would otherwise
+                    # loop while holding a serving thread.
+                    if (searches_run >= self.max_search_calls
+                            or rounds >= WEB_SEARCH_MAX_ROUNDS_CAP):
                         yield from final_answer()
                         return
 
@@ -5296,7 +5346,32 @@ class SXNGPlugin(Plugin):
                                            "Answer using the sources already provided.",
                             })
                             continue
+
+                        # Two checks gate the search, and their order is deliberate.
+                        #
+                        # The budget is checked per call, not per round: one completion
+                        # can ask for four searches at once, so a between-rounds check
+                        # let a setting of 2 execute 4. And it is checked before
+                        # asked.add(): a call refused for budget was never searched, so
+                        # recording it would make a later repeat answer "Already
+                        # searched" and send the model to sources it never received --
+                        # a fabricated refusal is worse than an honest one.
+                        #
+                        # Every call in `ordered` still gets a tool reply either way:
+                        # an unanswered tool call makes the next request
+                        # protocol-invalid, and this router answers that shape with an
+                        # empty completion, so trimming the list would trade a wrong
+                        # count for a blank answer.
+                        if searches_run >= self.max_search_calls:
+                            messages.append({
+                                "role": "tool", "tool_call_id": cid,
+                                "content": "Search budget reached. Answer now from the "
+                                           "sources already provided.",
+                            })
+                            continue
+
                         asked.add(query.lower())
+                        searches_run += 1
 
                         # Open the span before searching and close it after: the
                         # query is known now, the sources are not, and this is what

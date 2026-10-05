@@ -134,7 +134,7 @@ for the full reference with defaults and interactions.
 | `LLM_CACHE_DIR` | data path | Override the cache directory |
 | `LLM_OLLAMA_UNLOAD_AFTER` | `false` | Ask Ollama to unload the model when a stream ends |
 | `LLM_SELF_WEB_SEARCH_TOOL` | `false` | Let the model search this instance via native tool calling |
-| `LLM_MAX_CONSECUTIVE_TOOL_CALLS` | `2` | Search rounds one answer may take (clamped 1-6) |
+| `LLM_MAX_CONSECUTIVE_TOOL_CALLS` | `2` | Searches one answer may execute (clamped 1-6) |
 
 Two interactions worth knowing before you tune anything:
 

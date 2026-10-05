@@ -169,10 +169,21 @@ engine suspended for the query you were actually trying to answer; on an instanc
 that also serves the public internet, weigh that before enabling.
 
 ### `LLM_MAX_CONSECUTIVE_TOOL_CALLS`
-Default `2`, clamped to `1..6`. How many rounds of searching one answer may take.
-Each round is one completion plus one search, so this is also the multiplier on
-upstream cost and on engine hits. Raise it only for a private instance with a
-router that bills nothing.
+Default `2`, clamped to `1..6`. How many **searches** one answer may execute.
+
+It counts searches, not rounds, which matters because the two are not the same: a
+model may answer one round with several searches at once. Counting rounds here let
+a setting of `2` run 4 searches, so the knob did not do what its name says.
+
+Each search costs a completion plus an engine hit, so this is the multiplier on
+upstream cost and on rate-limited engines. Raise it only for a private instance
+with a router that bills nothing.
+
+Rounds get a separate, higher ceiling (`WEB_SEARCH_MAX_ROUNDS_CAP` in the source,
+not an environment variable), because searches alone cannot bound the loop: a model
+that keeps repeating an already-searched query executes nothing and so never
+exhausts a search budget. That backstop is what stops such a model holding a serving
+thread indefinitely.
 
 A repeated query is answered from the earlier results rather than searched again,
 and URLs the page already cites are excluded from the results so a source does not
