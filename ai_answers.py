@@ -4324,9 +4324,12 @@ def reasoning_request_body(extra_body, effort):
         routers read a top-level ``reasoning_effort`` while chat-template routers
         read ``enable_thinking`` inside ``chat_template_kwargs``.
 
-    An empty ``chat_template_kwargs`` is dropped rather than sent on the ``none``
-    path, because some routers re-apply a template default when they see an empty
-    object.
+    ``chat_template_kwargs`` is never left empty. The boolean helper this replaced
+    deleted the key once its only contents had been stripped, because some routers
+    re-apply a template default when handed an empty object; that case cannot arise
+    here, since both acting paths write ``enable_thinking`` themselves. Stated
+    explicitly because the opposite behaviour is documented in this file's history,
+    and a reader trusting the old wording would look for a delete that is not there.
 
     Neither the caller's mapping nor anything reachable from it is mutated or
     returned by reference: this runs per request against the shared plugin
