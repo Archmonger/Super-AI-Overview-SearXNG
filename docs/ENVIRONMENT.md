@@ -47,18 +47,16 @@ and is filled with a placeholder.
 ## Generation
 
 ### `LLM_MAX_RESPONSE_TOKENS`
-Default `8096`, floored at 1. **This caps one generated response** -- it becomes
+Default `8192`, floored at 1. **This caps one generated response** -- it becomes
 the upstream `max_tokens` field. It is *not* a context window, and the name is
 deliberate: reading it as "context" leads people to set it far too low and
 silently truncate answers.
 
-It is the **only** token valve. There used to be a second one,
-`LLM_REASONING_MAX_TOKENS`, that added headroom back for reasoning; removing it
-means one number to reason about, and it is why this default is high rather than
-the 500 it used to be -- see the interaction note under
-[`LLM_THINKING_EFFORT`](#llm_thinking_effort).
+It is the **only** token valve: nothing else adds budget back for reasoning, so
+thinking is billed out of this same number. That is why the default is high -- see
+the interaction note under [`LLM_THINKING_EFFORT`](#llm_thinking_effort).
 
-Non-numeric input logs a warning and uses `8096`.
+Non-numeric input logs a warning and uses `8192`.
 
 ### `LLM_TEMPERATURE`
 Default `1.0`. Unparseable logs a warning and falls back to `1.0`.
@@ -68,22 +66,26 @@ Default `{}`. JSON object merged into every request body. Use it for
 provider-specific knobs the plugin does not model, e.g.
 
 ```
-LLM_EXTRA_BODY={"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"none"}
+LLM_EXTRA_BODY={"top_p":0.95,"repetition_penalty":1.1}
 ```
+
+Do not put the thinking switches here: `LLM_THINKING_EFFORT` owns
+`reasoning_effort` and `chat_template_kwargs.enable_thinking`, and an explicit
+level removes them from the request regardless of what you write here. Leaving
+them in this blob is how thinking silently switches back on after someone edits
+the JSON for an unrelated reason.
 
 Malformed JSON is logged and ignored rather than crashing startup, and an unset
 variable is treated as `{}` rather than as an empty string to parse.
 
-Note the interaction with `LLM_THINKING_EFFORT`: `unset` leaves this blob exactly
-as you wrote it, while an explicit effort *removes* `reasoning_effort` and
-`enable_thinking` for that one request. Keys you add for other reasons are left
-alone.
+`LLM_THINKING_EFFORT` interacts with this blob: `unset` leaves it exactly as you
+wrote it, while an explicit effort rewrites the two thinking keys for that one
+request. Keys you add for other reasons are left alone.
 
 ## Interface
 
 The interactive answer surface -- follow-up composer, copy button, expand control
--- is always on. `LLM_INTERACTIVE` used to switch it off, which left a second
-never-exercised copy of every answer surface shipping to production.
+-- is always on; there is no switch for it.
 
 ### `LLM_QUESTION_MARK_REQUIRED`
 Default `false`. When true, the card only answers questions.
@@ -104,11 +106,10 @@ Default `30`, floored at 0. How many search results are put into the prompt, in
 full. Raising it buys coverage and costs prompt tokens; the citation payload grows
 with it too, which is why titles and snippets are capped server-side.
 
-There used to be two knobs here -- a "deep" count rendered in full and a "shallow"
-count rendered as titles only. The second tier doubled the number of sources the
-model could see with text it could not cite anything from, and answering "how much
-context does this question get?" required adding two numbers together. One tier,
-one number.
+There is one tier deliberately: every result the model is given is rendered in
+full. A second tier of titles-only sources raises the number of sources the model
+can see without raising what it can actually cite, and makes "how much context does
+this question get?" a sum of two numbers.
 
 ## Thinking
 
@@ -149,12 +150,12 @@ Consequences worth knowing:
   competes with the answer for the same budget. Measured against a live router:
   ~3.2-3.8k characters down to 0.4-2.2k. A truncated answer ends
   `finish_reason=length`, which the cache also refuses to store, so every reload
-  pays the generation again. This is why the token default is `8096`.
+  pays the generation again. This is why the token default is `8192`.
 
-The answer instructions themselves are a constant in the source
-(`SYSTEM_PROMPT`), not an environment variable. They decide answer quality, so they
-belong where a diff can show who changed them and when; as an env value they lived
-outside review and drifted between hosts.
+The answer instructions are the `SYSTEM_PROMPT` constant in the source, deliberately
+not an environment variable: they decide answer quality, so they belong somewhere a
+diff can show who changed them and when, and where a typo cannot corrupt them at
+startup.
 
 ## Self-directed web search
 
@@ -236,8 +237,7 @@ Default `3`.
 
 ### `LLM_CACHE_MAX`
 Default `5000`. A row cap only so an unattended instance cannot grow the file
-forever. (Was `LLM_CACHE_MAX_ROWS`; the old name is now inert, so re-check your env
-file after upgrading -- a silently ignored cap is the worst failure mode here.)
+forever.
 
 The store refuses any answer generated at an explicit `LLM_THINKING_EFFORT` level,
 on read as well as on write, and refuses any text still carrying reasoning markers
@@ -268,14 +268,14 @@ for the whole TTL is the failure mode this gate prevents.
 
 ## A worked configuration
 
-Self-hosted behind a gateway, reasoning suppressed at the router, cache on:
+Self-hosted behind a gateway, thinking forbidden, cache on:
 
 ```bash
 LLM_PROVIDER=openai
 LLM_URL=http://gateway.internal:4000/v1/chat/completions
 LLM_MODEL=default
 LLM_KEY=***
-LLM_MAX_RESPONSE_TOKENS=8096
+LLM_MAX_RESPONSE_TOKENS=8192
 LLM_TEMPERATURE=1.0
 LLM_THINKING_EFFORT=none
 LLM_EXTRA_BODY={"top_p":0.95}
@@ -284,11 +284,11 @@ LLM_CACHE_TTL_DAYS=3
 LLM_CACHE_MAX=5000
 ```
 
-`LLM_THINKING_EFFORT=none` is the explicit way to forbid reasoning. Note that the
-suppression keys no longer need to live in `LLM_EXTRA_BODY`: `none` applies them
-itself, which leaves the blob free for genuinely provider-specific knobs and stops
-an accidental edit there from switching thinking back on. Leaving
-`LLM_THINKING_EFFORT` unset is how you hand those keys back to `LLM_EXTRA_BODY`.
+`LLM_THINKING_EFFORT=none` is the way to forbid reasoning: it applies the
+suppression keys itself, which keeps `LLM_EXTRA_BODY` free for genuinely
+provider-specific knobs and means an unrelated edit there cannot switch thinking
+back on. Setting `LLM_THINKING_EFFORT=unset` is how you hand those keys back to
+`LLM_EXTRA_BODY` and let the gateway decide.
 
 Keep the file `0600`, owned by root, and load it with compose `env_file` so the
 key never lands in `docker-compose.yml` or in shell history.

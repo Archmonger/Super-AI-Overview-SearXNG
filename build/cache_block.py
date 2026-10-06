@@ -1,13 +1,11 @@
 # ---------------------------------------------------------------------------
 # Server-side answer cache
 #
-# Generated answers used to be handed to the browser and re-embedded in the URL
-# fragment as base64 so a reload or a shared link could redraw them without
-# paying for the model again.  That capped the payload at a couple of kilobytes,
-# leaked the answer into browser history, logs and Referer headers, and died with
-# the tab.  This moves the same job server-side: one row per (query, language),
-# read back on page load, so a repeat search costs a sqlite lookup instead of a
-# GPU generation.
+# Answers are stored server-side rather than handed to the browser to be
+# re-embedded in the URL fragment as base64.  A fragment cannot carry more than a
+# couple of kilobytes, leaks the answer into browser history, logs and Referer
+# headers, and dies with the tab.  One row per (query, language), read back on
+# page load, so a repeat search costs a sqlite lookup instead of a GPU generation.
 #
 # Scope is deliberately narrow.  Only the *initial* answer is ever written --
 # follow-ups and "Continue" are excluded by the caller -- and "Regenerate" is

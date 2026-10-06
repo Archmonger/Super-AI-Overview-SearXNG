@@ -1,16 +1,14 @@
 /* Rename LLM_MAX_TOKENS -> LLM_MAX_RESPONSE_TOKENS.
 
-   The old name did not say what it capped, and it read as the model's context
-   window. It is not: it is the ceiling on one generated response (it becomes
-   the upstream max_tokens field), and it is summed with
-   LLM_REASONING_MAX_TOKENS at the request site, so a reader who assumed
-   "context" would set it far too low and silently truncate answers.
+   The base name does not say what it caps, and reads as the model's context
+   window. It is not: it is the ceiling on one generated response (it becomes the
+   upstream max_tokens field), so a reader who assumed "context" would set it far
+   too low and silently truncate answers. The longer name is the fix.
 
-   No back-compat shim for the old name: this plugin runs only on this host and
-   its env file is the single source of truth, so the rename is complete in one
-   step. (An earlier version honoured the old name with a deprecation warning;
-   that guard exists to protect operators who cannot edit their env file
-   atomically, which is not a constraint here.)
+   No back-compat shim for the base name, and no warning if it is set: this
+   plugin runs only on this host and its env file is the single source of truth,
+   so the rename is complete in one step. A shim exists to protect operators who
+   cannot edit their env file atomically, which is not a constraint here.
 
    The block is located from the file rather than matched as a literal, so a
    shift in surrounding line numbers cannot make the edit silently no-op. */
@@ -37,9 +35,8 @@ if (!lines[end].includes('self.max_tokens = 500')) { console.log('FAIL: except b
    inside try/except, and the default named at module scope so the parse, the
    warning and the startup log cannot drift apart.
 
-   The old comment here pointed at an "LLM_REASONING_MAX_TOKENS parse directly
-   below" that no longer exists: reasoning is billed out of this single budget,
-   which is the whole reason the default is generous. */
+   Reasoning is billed out of this single budget -- nothing adds headroom back at
+   the request site -- which is the whole reason the default is generous. */
 const NEW = [
     '# LLM_MAX_RESPONSE_TOKENS caps one generated response -- it becomes',
     '# the upstream max_tokens field -- and is NOT the model context window.',
@@ -84,8 +81,10 @@ if (!/max_response_tokens=/.test(S)) bad.push('startup log not updated');
 if (!/self\.thinking_effort = _effort_raw/.test(S)) bad.push('startup log names an attribute th_apply3 does not define');
 if (!/self\.max_tokens = max\(1, int\(os\.getenv\('LLM_MAX_RESPONSE_TOKENS', MAX_RESPONSE_TOKENS_DEFAULT\)\)\)/.test(S)) bad.push('parse shape wrong');
 /* The default lives at module scope in base.py; if it were inlined here the two
-   could drift, which is exactly the bug the named constant exists to prevent. */
-if (!/^MAX_RESPONSE_TOKENS_DEFAULT = 8096$/m.test(S)) bad.push('8096 default constant missing from module scope');
+   could drift, which is exactly the bug the named constant exists to prevent.
+   The expected value is spelled out again on purpose: this is the tripwire that
+   fires if someone edits the constant without telling the tests and the docs. */
+if (!/^MAX_RESPONSE_TOKENS_DEFAULT = 8192$/m.test(S)) bad.push('8192 default constant missing from module scope');
 if (/,\s*500\)\)/.test(S) && /LLM_MAX_RESPONSE_TOKENS', 500/.test(S)) bad.push('stale inline 500 default in the parse');
 if (/raw_max_response_tokens|is deprecated/.test(S)) bad.push('shim leftovers present');
 console.log(bad.length ? 'POST-CHECK FAIL:\n  ' + bad.join('\n  ') : 'post-checks OK');

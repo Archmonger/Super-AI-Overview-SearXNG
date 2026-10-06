@@ -3,10 +3,10 @@
 
    Ownership matters here. This layer installs the effort tuple, the request-body
    builder, the parse, AND a call site that is valid on its own -- so the artifact
-   after this layer is a complete, runnable program. An earlier revision had this
-   layer write a call site naming an attribute only a later layer defined, so any
-   failure downstream left a plugin that raised NameError at request time rather
-   than at build time. */
+   after this layer is a complete, runnable program. Keep that property: if this
+   layer ever writes a call site naming an attribute only a later layer defines,
+   then any failure downstream leaves a plugin that raises NameError at request
+   time rather than at build time. */
 import fs from 'fs';
 const T = 'live.py';
 let S = fs.readFileSync(T, 'utf8');

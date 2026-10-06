@@ -33,7 +33,7 @@ LLM_PROVIDER=openai
 LLM_URL=https://your-gateway/v1/chat/completions
 LLM_MODEL=your-model
 LLM_KEY=***
-LLM_MAX_RESPONSE_TOKENS=8096
+LLM_MAX_RESPONSE_TOKENS=8192
 ```
 
 Recreate the container (`docker compose up -d --force-recreate searxng`). The
@@ -115,7 +115,7 @@ for the full reference with defaults and interactions.
 | `LLM_URL` | preset | Full chat-completions URL |
 | `LLM_MODEL` | preset | Model name |
 | `LLM_KEY` | `""` | Gateway key (sent as `Authorization: Bearer`; `api-key` header for Azure) |
-| `LLM_MAX_RESPONSE_TOKENS` | `8096` | Cap on **one generated response** (upstream `max_tokens`). Not a context window, and the only token valve there is |
+| `LLM_MAX_RESPONSE_TOKENS` | `8192` | Cap on **one generated response** (upstream `max_tokens`). Not a context window, and the only token valve there is |
 | `LLM_TEMPERATURE` | `1.0` | Sampling temperature |
 | `LLM_EXTRA_BODY` | `{}` | JSON merged into every request body |
 | `LLM_QUESTION_MARK_REQUIRED` | `false` | Only answer questions |
@@ -134,11 +134,11 @@ for the full reference with defaults and interactions.
 Three interactions worth knowing before you tune anything:
 
 - **Reasoning is billed out of `LLM_MAX_RESPONSE_TOKENS`, which is why that
-  default is generous.** There is no second knob adding headroom back: thinking
-  competes with the answer for the same budget. Measured against a live router,
-  enabling it dropped answer length from ~3.5k characters to as low as 0.4k, and a
-  truncated answer ends `finish_reason=length` -- which the cache then refuses to
-  store, so you pay for the truncation on every reload.
+  default is generous.** It is the only token budget there is, so thinking competes
+  with the answer for the same pool. Measured against a live router, enabling it
+  dropped answer length from ~3.5k characters to as low as 0.4k, and a truncated
+  answer ends `finish_reason=length` -- which the cache then refuses to store, so
+  you pay for the truncation on every reload.
 - **`LLM_THINKING_EFFORT` is the only thinking valve.** `none` sends
   `reasoning_effort=none` plus `chat_template_kwargs.enable_thinking=false`;
   `low`/`medium`/`high` strip those keys and forward the level under both spellings
@@ -148,15 +148,6 @@ Three interactions worth knowing before you tune anything:
   visitor's chain of thought must not be replayed into another's answer.
 - Thinking is only claimed for OpenAI-compatible endpoints. Gemini's streaming
   envelope is a different shape and is deliberately not covered.
-
-Removed, with no replacement: `LLM_SYSTEM_PROMPT` (the prompt is a constant in the
-source now, where a diff can show who changed the answer style and when),
-`LLM_INTERACTIVE` (interactive mode is simply on), `LLM_OLLAMA_UNLOAD_AFTER` (off
-in every deployment), `LLM_REASONING_MAX_TOKENS`, `LLM_SHOW_REASONING`, and
-`LLM_CONTEXT_SHALLOW_COUNT` (there is one context tier now). Renamed:
-`LLM_CONTEXT_DEEP_COUNT` to `LLM_MAX_RESULTS_IN_CONTEXT`, and `LLM_CACHE_MAX_ROWS`
-to `LLM_CACHE_MAX`. A removed or renamed-away variable is inert -- nothing warns,
-so re-check your env file after upgrading.
 
 ## Build
 

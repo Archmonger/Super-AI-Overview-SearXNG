@@ -482,7 +482,7 @@ DEFAULT_TABS = "general,science,it,news"
 #: Defaults for the knobs an operator may leave unset.  Named rather than
 #: inlined so the parse, its warning and the startup log cannot disagree about
 #: what "the default" is.
-MAX_RESPONSE_TOKENS_DEFAULT = 8096
+MAX_RESPONSE_TOKENS_DEFAULT = 8192
 TEMPERATURE_DEFAULT = 1.0
 MAX_RESULTS_IN_CONTEXT_DEFAULT = 30
 #: JSON merged into every upstream request body.  "{}" rather than "": an empty
@@ -490,13 +490,12 @@ MAX_RESULTS_IN_CONTEXT_DEFAULT = 30
 #: malformed one produced the same silent result.
 EXTRA_BODY_DEFAULT = "{}"
 
-# The answer instructions, embedded.
+# The answer instructions.
 #
-# This used to be LLM_SYSTEM_PROMPT: an env var holding ~1.8 KB of prose, which
-# meant the text that decides answer quality lived outside review, drifted
-# between hosts, and broke on any shell-quoting accident in the env file. It is
-# a program input, so it lives with the program; edit it here and the change
-# shows up in a diff.
+# A constant rather than an environment variable on purpose: this ~1.8 KB of prose
+# decides answer quality, so it belongs with the program where a diff shows who
+# changed it, not in an env file where it can drift between hosts and break on a
+# shell-quoting accident. Edit it here.
 #
 # Adjacent literals below are one string -- Python concatenates them -- split
 # only for line length.
@@ -3198,9 +3197,10 @@ FRONTEND_JS_TEMPLATE = r"""
             const mdNodes = [];
 
             /* Table rows arrive one line at a time while streaming, and
-               renderMarkdown() only assembles a table from a multi-line buffer, so each
-               row used to become its own one-row <table>. Accumulate rows into the
-               open table instead, the same way lists are continued below. The
+               renderMarkdown() only assembles a table from a multi-line buffer, so
+               without help each row would become its own one-row <table>.
+               Accumulate rows into the open table instead, the same way lists are
+               continued below. The
                |---|---| separator row is consumed, not rendered: the header row is
                already emitted as <th>. */
             /* A GFM table cannot be recognized from ONE line: the header is only a header
@@ -3913,13 +3913,11 @@ FRONTEND_JS_TEMPLATE = r"""
 # ---------------------------------------------------------------------------
 # Server-side answer cache
 #
-# Generated answers used to be handed to the browser and re-embedded in the URL
-# fragment as base64 so a reload or a shared link could redraw them without
-# paying for the model again.  That capped the payload at a couple of kilobytes,
-# leaked the answer into browser history, logs and Referer headers, and died with
-# the tab.  This moves the same job server-side: one row per (query, language),
-# read back on page load, so a repeat search costs a sqlite lookup instead of a
-# GPU generation.
+# Answers are stored server-side rather than handed to the browser to be
+# re-embedded in the URL fragment as base64.  A fragment cannot carry more than a
+# couple of kilobytes, leaks the answer into browser history, logs and Referer
+# headers, and dies with the tab.  One row per (query, language), read back on
+# page load, so a repeat search costs a sqlite lookup instead of a GPU generation.
 #
 # Scope is deliberately narrow.  Only the *initial* answer is ever written --
 # follow-ups and "Continue" are excluded by the caller -- and "Regenerate" is
@@ -4324,12 +4322,11 @@ def reasoning_request_body(extra_body, effort):
         routers read a top-level ``reasoning_effort`` while chat-template routers
         read ``enable_thinking`` inside ``chat_template_kwargs``.
 
-    ``chat_template_kwargs`` is never left empty. The boolean helper this replaced
-    deleted the key once its only contents had been stripped, because some routers
-    re-apply a template default when handed an empty object; that case cannot arise
-    here, since both acting paths write ``enable_thinking`` themselves. Stated
-    explicitly because the opposite behaviour is documented in this file's history,
-    and a reader trusting the old wording would look for a delete that is not there.
+    ``chat_template_kwargs`` is never left empty. Both acting paths write
+    ``enable_thinking`` themselves, which matters because some routers re-apply
+    their template default when handed an empty object -- so an object reduced to
+    ``{}`` must be deleted rather than sent, and one that is sent always carries a
+    deliberate value.
 
     Neither the caller's mapping nor anything reachable from it is mutated or
     returned by reference: this runs per request against the shared plugin
@@ -4396,15 +4393,13 @@ def reasoning_request_body(extra_body, effort):
 THINKING_COOKIE = 'sxng_ai_thinking'
 
 # The markers the provider generator wraps upstream reasoning in, and the ones
-# the cache scrubber removes.  ONE definition, shared by both sides.
-#
-# They used to be two different vocabularies: the generator emitted the pair the
-# models themselves use, while the scrubber matched a ChatML-shaped pair that
-# nothing emitted.  The scrub therefore matched nothing, so every thinking answer
-# stored its chain of thought verbatim and replayed it as answer prose on the next
-# hit.  Nothing rendered wrongly, so nothing looked broken.
-# Keep the generator building its literals from these names (see base.py) and the
-# drift cannot come back.
+# the cache scrubber removes.  ONE definition, shared by both sides, and it has to
+# stay that way: if the generator emits one pair while the scrubber matches
+# another, the scrub silently matches nothing, every thinking answer stores its
+# chain of thought verbatim, and the next cache hit replays it as answer prose.
+# Nothing renders wrongly, so nothing looks broken -- which is why the pairing is
+# asserted at build time (th_apply4.mjs) rather than left to review.
+# Keep the generator building its literals from these names (see base.py).
 #
 # Assembled by concatenation for the same reason RESEARCH_OPEN_TOKEN is: these are
 # turn-control tokens, and keeping them built from parts keeps the literals out of
@@ -4595,10 +4590,9 @@ class SXNGPlugin(Plugin):
             logger.warning(f"{PLUGIN_NAME}: Invalid LLM_TEMPERATURE value. Enforcing default ({TEMPERATURE_DEFAULT}).")
             self.temperature = TEMPERATURE_DEFAULT
         # One number, one tier: the first N results go into the prompt in full.
-        # There used to be a second, "shallow" tier listing titles only; it
-        # doubled the source count with text the model could not cite anything
-        # from, and two knobs had to be held in mind to answer "how much context
-        # does this question get?".
+        # A second, titles-only tier would raise the source count with text the
+        # model cannot cite anything from, and would make "how much context does
+        # this question get?" a sum of two numbers.
         try:
             self.max_results_in_context = max(0, int(os.getenv('LLM_MAX_RESULTS_IN_CONTEXT', MAX_RESULTS_IN_CONTEXT_DEFAULT)))
         except ValueError:
@@ -4772,8 +4766,8 @@ class SXNGPlugin(Plugin):
     # rows it renders): legend carries id="pref_*", the select points at it with
     # aria-labelledby and at the description with aria-describedby, the option
     # carries selected="selected", and no class is needed because the theme styles
-    # select inside .value directly. A checkbox used to live here; it became a
-    # dropdown when thinking gained more than two states.
+    # select inside .value directly. It is a select because thinking has five
+    # states, not two; anything boolean-shaped would have to encode a lie.
 
     #: Unique to the plugin row SearXNG builds from PluginInfo.
     _PREF_ANCHOR = b'id="plugin_labelledbyai_answers"'
@@ -5920,7 +5914,7 @@ class SXNGPlugin(Plugin):
                                Google's body-large role. */
                             font-size: 1rem;
                         }}
-                        /* Markdown blocks. #sxng-stream-data no longer sets
+                        /* Markdown blocks. #sxng-stream-data must NOT set
                            white-space: pre-wrap -- block elements carry the
                            spacing, and pre-wrap would double every gap. */
                         .sxng-md-blk {{ display: block; }}
@@ -5952,8 +5946,9 @@ class SXNGPlugin(Plugin):
                             letter-spacing: -0.015em;
                         }}
                         /* Each step clears the one below it and the 1rem body, so all four
-                           levels stay distinguishable; h4 used to be indistinguishable
-                           from a paragraph at the old flat 1.02rem. */
+                           levels stay distinguishable from each other and from a paragraph.
+                           Do not compress these toward 1rem: h4 at 1.02rem read as body
+                           text and the hierarchy was invisible. */
                         .sxng-md-h-2 {{ font-size: 1.35rem; line-height: 1.3; letter-spacing: -0.011em; }}
                         .sxng-md-h-3 {{ font-size: 1.18rem; line-height: 1.35; }}
                         .sxng-md-h-4 {{ font-size: 1.06rem; line-height: 1.4; }}

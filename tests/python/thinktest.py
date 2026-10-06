@@ -359,8 +359,8 @@ try:
     print("=== 1. defaults, and the variables that no longer exist ===")
     d = new_plugin()
     ck("temperature defaults to 1.0", attr_of(d, 'temperature') == 1.0, attr_of(d, 'temperature'))
-    ck("max response tokens defaults to 8096",
-       attr_of(d, 'max_tokens') == 8096, attr_of(d, 'max_tokens'))
+    ck("max response tokens defaults to 8192",
+       attr_of(d, 'max_tokens') == 8192, attr_of(d, 'max_tokens'))
     ck("extra_body defaults to empty JSON", attr_of(d, 'extra_body') == {}, attr_of(d, 'extra_body'))
     ck("self web search defaults to on",
        attr_of(d, 'self_web_search') is True, attr_of(d, 'self_web_search'))

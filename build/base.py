@@ -48,7 +48,7 @@ DEFAULT_TABS = "general,science,it,news"
 #: Defaults for the knobs an operator may leave unset.  Named rather than
 #: inlined so the parse, its warning and the startup log cannot disagree about
 #: what "the default" is.
-MAX_RESPONSE_TOKENS_DEFAULT = 8096
+MAX_RESPONSE_TOKENS_DEFAULT = 8192
 TEMPERATURE_DEFAULT = 1.0
 MAX_RESULTS_IN_CONTEXT_DEFAULT = 30
 #: JSON merged into every upstream request body.  "{}" rather than "": an empty
@@ -56,13 +56,12 @@ MAX_RESULTS_IN_CONTEXT_DEFAULT = 30
 #: malformed one produced the same silent result.
 EXTRA_BODY_DEFAULT = "{}"
 
-# The answer instructions, embedded.
+# The answer instructions.
 #
-# This used to be LLM_SYSTEM_PROMPT: an env var holding ~1.8 KB of prose, which
-# meant the text that decides answer quality lived outside review, drifted
-# between hosts, and broke on any shell-quoting accident in the env file. It is
-# a program input, so it lives with the program; edit it here and the change
-# shows up in a diff.
+# A constant rather than an environment variable on purpose: this ~1.8 KB of prose
+# decides answer quality, so it belongs with the program where a diff shows who
+# changed it, not in an env file where it can drift between hosts and break on a
+# shell-quoting accident. Edit it here.
 #
 # Adjacent literals below are one string -- Python concatenates them -- split
 # only for line length.
@@ -1293,9 +1292,10 @@ FRONTEND_JS_TEMPLATE = r"""
             const mdNodes = [];
 
             /* Table rows arrive one line at a time while streaming, and
-               renderMarkdown() only assembles a table from a multi-line buffer, so each
-               row used to become its own one-row <table>. Accumulate rows into the
-               open table instead, the same way lists are continued below. The
+               renderMarkdown() only assembles a table from a multi-line buffer, so
+               without help each row would become its own one-row <table>.
+               Accumulate rows into the open table instead, the same way lists are
+               continued below. The
                |---|---| separator row is consumed, not rendered: the header row is
                already emitted as <th>. */
             /* A GFM table cannot be recognized from ONE line: the header is only a header
@@ -1995,10 +1995,9 @@ class SXNGPlugin(Plugin):
             logger.warning(f"{PLUGIN_NAME}: Invalid LLM_TEMPERATURE value. Enforcing default ({TEMPERATURE_DEFAULT}).")
             self.temperature = TEMPERATURE_DEFAULT
         # One number, one tier: the first N results go into the prompt in full.
-        # There used to be a second, "shallow" tier listing titles only; it
-        # doubled the source count with text the model could not cite anything
-        # from, and two knobs had to be held in mind to answer "how much context
-        # does this question get?".
+        # A second, titles-only tier would raise the source count with text the
+        # model cannot cite anything from, and would make "how much context does
+        # this question get?" a sum of two numbers.
         try:
             self.max_results_in_context = max(0, int(os.getenv('LLM_MAX_RESULTS_IN_CONTEXT', MAX_RESULTS_IN_CONTEXT_DEFAULT)))
         except ValueError:
@@ -2605,7 +2604,7 @@ class SXNGPlugin(Plugin):
                                Google's body-large role. */
                             font-size: 1rem;
                         }}
-                        /* Markdown blocks. #sxng-stream-data no longer sets
+                        /* Markdown blocks. #sxng-stream-data must NOT set
                            white-space: pre-wrap -- block elements carry the
                            spacing, and pre-wrap would double every gap. */
                         .sxng-md-blk, .sxng-md-turn {{ display: block; }}
@@ -2638,8 +2637,9 @@ class SXNGPlugin(Plugin):
                             letter-spacing: -0.015em;
                         }}
                         /* Each step clears the one below it and the 1rem body, so all four
-                           levels stay distinguishable; h4 used to be indistinguishable
-                           from a paragraph at the old flat 1.02rem. */
+                           levels stay distinguishable from each other and from a paragraph.
+                           Do not compress these toward 1rem: h4 at 1.02rem read as body
+                           text and the hierarchy was invisible. */
                         .sxng-md-h-2 {{ font-size: 1.35rem; line-height: 1.3; letter-spacing: -0.011em; }}
                         .sxng-md-h-3 {{ font-size: 1.18rem; line-height: 1.35; }}
                         .sxng-md-h-4 {{ font-size: 1.06rem; line-height: 1.4; }}

@@ -14,8 +14,8 @@
     # rows it renders): legend carries id="pref_*", the select points at it with
     # aria-labelledby and at the description with aria-describedby, the option
     # carries selected="selected", and no class is needed because the theme styles
-    # select inside .value directly. A checkbox used to live here; it became a
-    # dropdown when thinking gained more than two states.
+    # select inside .value directly. It is a select because thinking has five
+    # states, not two; anything boolean-shaped would have to encode a lie.
 
     #: Unique to the plugin row SearXNG builds from PluginInfo.
     _PREF_ANCHOR = b'id="plugin_labelledbyai_answers"'
