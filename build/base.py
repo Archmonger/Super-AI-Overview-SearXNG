@@ -45,6 +45,49 @@ def _get_streaming_connection(url: str):
 PLUGIN_NAME = "AI Answers"
 DEFAULT_TABS = "general,science,it,news"
 
+#: Defaults for the knobs an operator may leave unset.  Named rather than
+#: inlined so the parse, its warning and the startup log cannot disagree about
+#: what "the default" is.
+MAX_RESPONSE_TOKENS_DEFAULT = 8096
+TEMPERATURE_DEFAULT = 1.0
+MAX_RESULTS_IN_CONTEXT_DEFAULT = 30
+#: JSON merged into every upstream request body.  "{}" rather than "": an empty
+#: string is not JSON, and treating it as such meant an unset variable and a
+#: malformed one produced the same silent result.
+EXTRA_BODY_DEFAULT = "{}"
+
+# The answer instructions, embedded.
+#
+# This used to be LLM_SYSTEM_PROMPT: an env var holding ~1.8 KB of prose, which
+# meant the text that decides answer quality lived outside review, drifted
+# between hosts, and broke on any shell-quoting accident in the env file. It is
+# a program input, so it lives with the program; edit it here and the change
+# shows up in a diff.
+#
+# Adjacent literals below are one string -- Python concatenates them -- split
+# only for line length.
+SYSTEM_PROMPT = (
+        "You are a direct, citation-accurate search synthesis engine that is providing an AI generated "
+        "overview to a search engine query. All responses omit preamble, restating the question, background, "
+        "hedges, transitions, and any introductory/concluding prose. First section: A SHORT, highly dense "
+        "summary with **no markdown section header**. This is a direct/non-detailed answer that prefers "
+        "joined clauses and telegraphic phrasing over full prose. You will dynamically determine the best way "
+        "to represent this information **as brief as possible**. Depending on the context, typically consists "
+        "of one or more of the following: \"Explain Like I Am 5\" paragraph (for complex topics or ideas), "
+        "condensed list (comma separated), markdown table, markdown quote block, markdown inline/block code, "
+        "or text with markdown hyperlink(s). Your goal is to keep this initial section short to prevent or "
+        "reduce text from overflowing into a hypothetical \"Show More\" region (at approximately 7 lines). The "
+        "proceeding additional (2+) sections are **optional**, contains descriptive information or details "
+        "omitted from the first section. These proceeding sections are only generated if additional "
+        "facts/details/information exist that can adjust/augment/improve/increase the reader's understanding; "
+        "you can omit these sections if the first paragraph was completely sufficient at answering the user's "
+        "query. A markdown horizontal line `---` is used to separate the first section from the additional "
+        "section(s). Each additional section shall have a markdown formatted header and markdown formatted "
+        "content. Styling and layout rules above only applies to your first response. You have freedom to "
+        "style your follow-up responses in any manner; typically follow-up response will follow "
+        "conversational layout and use markdown when needed."
+)
+
 PROVIDER_PRESETS = {
     'openai':     {'url': 'https://api.openai.com/v1/chat/completions',       'model': 'gpt-4o-mini'},
     'openrouter': {'url': 'https://openrouter.ai/api/v1/chat/completions',    'model': 'google/gemma-3-27b-it:free'},
@@ -1885,41 +1928,8 @@ class SXNGPlugin(Plugin):
 
 
 
-    def _ollama_unload_model(self) -> None:
-        try:
-            if self.provider != 'ollama':
-                return
-            if not getattr(self, 'ollama_unload_after', False):
-                return
-            unload_url = (getattr(self, 'ollama_unload_url', '') or '').strip()
-            if not unload_url:
-                return
-
-            conn = None
-            try:
-                conn, path = _get_streaming_connection(unload_url)
-                conn.timeout = 2.0 
-                payload = json.dumps({
-                    "model": self.model,
-                    "messages": [],
-                    "keep_alive": 0
-                })
-                headers = {"Content-Type": "application/json"}
-                if self.api_key and self.api_key not in ('none', 'ollama'):
-                    headers["Authorization"] = f"Bearer {self.api_key}"
-                conn.request("POST", path, body=payload, headers=headers)
-                res = conn.getresponse()
-                res.read()
-                if res.status >= 400:
-                    logger.warning(f"{PLUGIN_NAME}: Ollama unload failed: {res.status} {res.reason}")
-            finally:
-                if conn:
-                    conn.close()
-        except Exception as e:
-            logger.warning(f"{PLUGIN_NAME}: Ollama unload error: {e}")
 
     def _load_config(self):
-        self.interactive = os.getenv('LLM_INTERACTIVE', 'true').lower().strip() in ('true', '1', 'yes', 'on')
         self.question_mark_required = os.getenv('LLM_QUESTION_MARK_REQUIRED', 'false').lower().strip() in ('true', '1', 'yes', 'on')
         raw_provider = os.getenv('LLM_PROVIDER', '').lower().strip()
         
@@ -1968,13 +1978,8 @@ class SXNGPlugin(Plugin):
         except ValueError:
             logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_TOKENS value. Enforcing default (500).")
             self.max_tokens = 500
-        try:
-            self.reasoning_max_tokens = max(0, int(os.getenv('LLM_REASONING_MAX_TOKENS', 0)))
-        except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_REASONING_MAX_TOKENS value. Enforcing default (0).")
-            self.reasoning_max_tokens = 0
         self.extra_body = {}
-        raw_extra_body = os.getenv('LLM_EXTRA_BODY', '').strip()
+        raw_extra_body = os.getenv('LLM_EXTRA_BODY', EXTRA_BODY_DEFAULT).strip() or EXTRA_BODY_DEFAULT
         if raw_extra_body:
             try:
                 parsed = json.loads(raw_extra_body)
@@ -1985,20 +1990,20 @@ class SXNGPlugin(Plugin):
             except json.JSONDecodeError as e:
                 logger.warning(f"{PLUGIN_NAME}: Invalid JSON in LLM_EXTRA_BODY ({e}). Ignoring.")
         try:
-            self.temperature = float(os.getenv('LLM_TEMPERATURE', 0.2))
+            self.temperature = float(os.getenv('LLM_TEMPERATURE', TEMPERATURE_DEFAULT))
         except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_TEMPERATURE value. Enforcing default (0.2).")
-            self.temperature = 0.2
+            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_TEMPERATURE value. Enforcing default ({TEMPERATURE_DEFAULT}).")
+            self.temperature = TEMPERATURE_DEFAULT
+        # One number, one tier: the first N results go into the prompt in full.
+        # There used to be a second, "shallow" tier listing titles only; it
+        # doubled the source count with text the model could not cite anything
+        # from, and two knobs had to be held in mind to answer "how much context
+        # does this question get?".
         try:
-            self.context_deep_count = max(0, int(os.getenv('LLM_CONTEXT_DEEP_COUNT', 5)))
+            self.max_results_in_context = max(0, int(os.getenv('LLM_MAX_RESULTS_IN_CONTEXT', MAX_RESULTS_IN_CONTEXT_DEFAULT)))
         except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_CONTEXT_DEEP_COUNT value. Enforcing default (5).")
-            self.context_deep_count = 5
-        try:
-            self.context_shallow_count = max(0, int(os.getenv('LLM_CONTEXT_SHALLOW_COUNT', 15)))
-        except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_CONTEXT_SHALLOW_COUNT value. Enforcing default (15).")
-            self.context_shallow_count = 15
+            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_RESULTS_IN_CONTEXT value. Enforcing default ({MAX_RESULTS_IN_CONTEXT_DEFAULT}).")
+            self.max_results_in_context = MAX_RESULTS_IN_CONTEXT_DEFAULT
 
         self.allowed_tabs = set(t.strip() for t in os.getenv('LLM_TABS', DEFAULT_TABS).split(','))
         self.collapsed = os.getenv('LLM_COLLAPSED', 'true').lower().strip() in ('true', '1', 'yes', 'on')
@@ -2016,24 +2021,11 @@ class SXNGPlugin(Plugin):
             raw_url = f"https://{raw_url}"
         self.endpoint_url = raw_url
         
-        self.ollama_unload_after = os.getenv('LLM_OLLAMA_UNLOAD_AFTER', 'false').lower().strip() in ('true', '1', 'yes', 'on')
-        self.ollama_unload_url = ''
-        if self.provider == 'ollama' and self.ollama_unload_after:
-            try:
-                p = urlparse(self.endpoint_url)
-                scheme = p.scheme or 'http'
-                host = p.hostname or 'localhost'
-                port = p.port
-                netloc = f"{host}:{port}" if port else host
-                self.ollama_unload_url = f"{scheme}://{netloc}/api/chat"
-            except Exception:
-                self.ollama_unload_url = "http://localhost:11434/api/chat"
         server_secret = settings.get('server', {}).get('secret_key', '')
         if not server_secret or server_secret == 'ultrasecretkey':
             logger.warning(f"{PLUGIN_NAME}: SearXNG server.secret_key is unset or default ('ultrasecretkey'); tokens are insecure!")
         self.secret = hashlib.sha256(f"ai_answers_{server_secret}".encode()).hexdigest()
         
-        self.system_prompt = os.getenv('LLM_SYSTEM_PROMPT', '').strip()
 
         if not self.api_key:
             logger.warning(f"{PLUGIN_NAME}: LLM_KEY is not set; the AI answer box will not activate.")
@@ -2044,7 +2036,7 @@ class SXNGPlugin(Plugin):
 
     def _parse_aux_results(self, raw_results, raw_infoboxes, raw_answers):
         results = []
-        limit = self.context_deep_count + self.context_shallow_count
+        limit = self.max_results_in_context
         for r in raw_results[:limit]:
             # MainResult (attribute access) and LegacyResult (dict access)
             if hasattr(r, 'title'):
@@ -2183,8 +2175,10 @@ class SXNGPlugin(Plugin):
             today = time.strftime("%Y-%m-%d")
             lang_instruction = f" Respond in {lang}." if lang not in ('all', 'auto') else ""
 
-            base_sys = self.system_prompt if self.system_prompt else "You are a direct, citation-accurate search synthesis engine."
-            SYSTEM = f"{base_sys} Today is {today}.{lang_instruction}"
+            # The date and the language are appended per request; they are the
+            # only parts that vary, and the prompt above is a constant so it can
+            # be read in one place.
+            SYSTEM = f"{SYSTEM_PROMPT} Today is {today}.{lang_instruction}"
             max_source_idx = 0
             if context_text:
                 indices = re.findall(r'\[(\d+)\]', context_text)
@@ -2197,7 +2191,7 @@ class SXNGPlugin(Plugin):
                 "Do not use filler words, transitions, or meta-commentary.",
                 "Never explain your process. The user expects a direct response.",
                 # Local patch (2026-09-29): the answer box renders a safe markdown
-                # subset, so ask for it. Updated (2026-09-30) to match LLM_SYSTEM_PROMPT,
+                # subset, so ask for it. Updated (2026-09-30) to match SYSTEM_PROMPT,
                 # which asks for tables, quote blocks and links: the previous "No
                 # headings, no tables, no links" clause was appended AFTER that persona
                 # and silently cancelled it. Raw HTML stays banned -- the renderer only
@@ -2206,7 +2200,7 @@ class SXNGPlugin(Plugin):
                 # actually emits them.
                 "Format: markdown subset only - ## headings, **bold**, *italic*, `code`, > quote blocks, - bullet lists, 1. numbered lists, pipe tables (with a |---| separator row), [label](https://url) links, and `---` horizontal rules between sections. Use REAL newlines to separate sections; put each table row on its own line. No raw HTML tags, no images, no scripts.",
                 # local patch (2026-09-29): the upstream "Target response length: ~N words"
-                # clause is removed - length targets must not fight LLM_SYSTEM_PROMPT.
+                # clause is removed - length targets must not fight SYSTEM_PROMPT.
                 "High density: Expert-briefing level.",
                 "If sources and general knowledge are insufficient, respond with 'Insufficient information to answer.'"
             ]
@@ -2218,7 +2212,7 @@ class SXNGPlugin(Plugin):
             else:
                 task = "ANSWER FIRST: Lead with the direct answer. No preamble, no context-setting."
 
-            grounding = "GROUNDING: KNOWLEDGE GRAPH > DEEP > SHALLOW." if context_text else "GROUNDING: No sources available. Use general knowledge and cite as [*] which means based on general knowledge."
+            grounding = "GROUNDING: KNOWLEDGE GRAPH > SOURCES." if context_text else "GROUNDING: No sources available. Use general knowledge and cite as [*] which means based on general knowledge."
             history_rule = "HISTORY: Refer to prior exchange for context. Ideally, do not repeat any claims." if prev_answer else None
 
             instructions = [task] + CORE_RULES + [grounding]
@@ -2253,7 +2247,7 @@ class SXNGPlugin(Plugin):
                     payload = json.dumps({
                         "systemInstruction": {"parts": [{"text": system_message}]},
                         "contents": [{"parts": [{"text": user_message}]}],
-                        "generationConfig": {"maxOutputTokens": min((self.max_tokens + self.reasoning_max_tokens) * 4, 8192), "temperature": self.temperature}
+                        "generationConfig": {"maxOutputTokens": min(self.max_tokens * 4, 8192), "temperature": self.temperature}
                     })
                     conn.request("POST", path, body=payload.encode('utf-8'), headers={"Content-Type": "application/json"})
                     res = conn.getresponse()
@@ -2343,7 +2337,7 @@ class SXNGPlugin(Plugin):
                             {"role": "user", "content": user_message}
                         ],
                         "stream": True,
-                        "max_tokens": self.max_tokens + self.reasoning_max_tokens,
+                        "max_tokens": self.max_tokens,
                         "temperature": self.temperature
                     }
                     body.update(self.extra_body)
@@ -2437,19 +2431,6 @@ class SXNGPlugin(Plugin):
 
             generator = stream_gemini if self.is_gemini else stream_openai_compatible
 
-            if self.provider == 'ollama' and getattr(self, 'ollama_unload_after', False):
-
-                gen_fn = generator
-
-                def generator():
-
-                    try:
-
-                        yield from gen_fn()
-
-                    finally:
-
-                        self._ollama_unload_model()
             return Response(generator(), mimetype='text/event-stream', headers={
                 'X-Accel-Buffering': 'no',
                 'Cache-Control': 'no-cache, no-store',
@@ -2486,8 +2467,8 @@ class SXNGPlugin(Plugin):
         if knowledge_graph_lines:
             context_parts.append("KNOWLEDGE GRAPH:\n" + "\n".join(knowledge_graph_lines))
         
-        deep_lines = []
-        for i, r in enumerate(clean_results[:self.context_deep_count]):
+        source_lines = []
+        for i, r in enumerate(clean_results[:self.max_results_in_context]):
             url = r.get('url', '')
             result_urls.append(url)
             domain = urlparse(url).netloc.replace('www.', '')
@@ -2495,25 +2476,10 @@ class SXNGPlugin(Plugin):
             title = r.get('title', '').replace('\n', ' ').strip()
             content = str(r.get('content', '')).replace('\n', ' ').strip()[:800]
             idx = i + 1 + offset
-            deep_lines.append(f"[{idx}] {domain}{date_str}: {title}: {content}")
+            source_lines.append(f"[{idx}] {domain}{date_str}: {title}: {content}")
         
-        if deep_lines:
-            context_parts.append("DEEP SOURCES:\n" + "\n".join(deep_lines))
-            
-        if self.context_shallow_count > 0:
-            shallow_lines = []
-            start_idx = self.context_deep_count
-            end_idx = self.context_deep_count + self.context_shallow_count
-            for i, r in enumerate(clean_results[start_idx:end_idx]):
-                url = r.get('url', '')
-                result_urls.append(url)
-                domain = urlparse(url).netloc.replace('www.', '')
-                title = r.get('title', '').replace('\n', ' ').strip()[:60]
-                idx = i + 1 + start_idx + offset
-                shallow_lines.append(f"[{idx}] {domain}: {title}")
-            
-            if shallow_lines:
-                context_parts.append("SHALLOW SOURCES (headlines):\n" + "\n".join(shallow_lines))
+        if source_lines:
+            context_parts.append("SOURCES:\n" + "\n".join(source_lines))
         
         return "\n\n".join(context_parts), result_urls
 
@@ -2552,7 +2518,7 @@ class SXNGPlugin(Plugin):
             safe_json = lambda x: json.dumps(x).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
             
             b64_context = base64.b64encode(context_str.encode('utf-8')).decode('utf-8')
-            total_context_count = self.context_deep_count + self.context_shallow_count
+            total_context_count = self.max_results_in_context
             
             raw_urls = [r.get('url', '') for r in clean_results[:total_context_count]]
             
@@ -2563,7 +2529,12 @@ class SXNGPlugin(Plugin):
             js_tk = safe_json(tk)
             js_script_root = safe_json((request.script_root if request else '').rstrip('/'))
 
-            is_interactive = self.interactive
+            # Interactive mode is unconditional now: the composer, copy button
+            # and expand control are the product, and shipping them disabled left
+            # a second, never-exercised copy of every answer surface. The name
+            # stays as a constant because the templates branch on it; those
+            # branches are now dead by construction.
+            is_interactive = True
             collapsed_class = "sxng-collapsed" if getattr(self, "collapsed", True) else ""
             hide_native = getattr(self, "hide_native_answers", True)
             

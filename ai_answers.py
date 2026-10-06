@@ -479,6 +479,49 @@ def _run_self_search(plugin, query, request_obj, app_obj, lang, offset, exclude_
 PLUGIN_NAME = "AI Answers"
 DEFAULT_TABS = "general,science,it,news"
 
+#: Defaults for the knobs an operator may leave unset.  Named rather than
+#: inlined so the parse, its warning and the startup log cannot disagree about
+#: what "the default" is.
+MAX_RESPONSE_TOKENS_DEFAULT = 8096
+TEMPERATURE_DEFAULT = 1.0
+MAX_RESULTS_IN_CONTEXT_DEFAULT = 30
+#: JSON merged into every upstream request body.  "{}" rather than "": an empty
+#: string is not JSON, and treating it as such meant an unset variable and a
+#: malformed one produced the same silent result.
+EXTRA_BODY_DEFAULT = "{}"
+
+# The answer instructions, embedded.
+#
+# This used to be LLM_SYSTEM_PROMPT: an env var holding ~1.8 KB of prose, which
+# meant the text that decides answer quality lived outside review, drifted
+# between hosts, and broke on any shell-quoting accident in the env file. It is
+# a program input, so it lives with the program; edit it here and the change
+# shows up in a diff.
+#
+# Adjacent literals below are one string -- Python concatenates them -- split
+# only for line length.
+SYSTEM_PROMPT = (
+        "You are a direct, citation-accurate search synthesis engine that is providing an AI generated "
+        "overview to a search engine query. All responses omit preamble, restating the question, background, "
+        "hedges, transitions, and any introductory/concluding prose. First section: A SHORT, highly dense "
+        "summary with **no markdown section header**. This is a direct/non-detailed answer that prefers "
+        "joined clauses and telegraphic phrasing over full prose. You will dynamically determine the best way "
+        "to represent this information **as brief as possible**. Depending on the context, typically consists "
+        "of one or more of the following: \"Explain Like I Am 5\" paragraph (for complex topics or ideas), "
+        "condensed list (comma separated), markdown table, markdown quote block, markdown inline/block code, "
+        "or text with markdown hyperlink(s). Your goal is to keep this initial section short to prevent or "
+        "reduce text from overflowing into a hypothetical \"Show More\" region (at approximately 7 lines). The "
+        "proceeding additional (2+) sections are **optional**, contains descriptive information or details "
+        "omitted from the first section. These proceeding sections are only generated if additional "
+        "facts/details/information exist that can adjust/augment/improve/increase the reader's understanding; "
+        "you can omit these sections if the first paragraph was completely sufficient at answering the user's "
+        "query. A markdown horizontal line `---` is used to separate the first section from the additional "
+        "section(s). Each additional section shall have a markdown formatted header and markdown formatted "
+        "content. Styling and layout rules above only applies to your first response. You have freedom to "
+        "style your follow-up responses in any manner; typically follow-up response will follow "
+        "conversational layout and use markdown when needed."
+)
+
 PROVIDER_PRESETS = {
     'openai':     {'url': 'https://api.openai.com/v1/chat/completions',       'model': 'gpt-4o-mini'},
     'openrouter': {'url': 'https://openrouter.ai/api/v1/chat/completions',    'model': 'google/gemma-3-27b-it:free'},
@@ -4201,28 +4244,136 @@ def is_storable(answer: typing.Any, finish_reason: typing.Optional[str] = None) 
         return False
     return True
 
-# Reasoning visibility (2026-10-04).
+# The thinking model (2026-10-05).
 #
-# The deployment disables upstream reasoning with
+# There is ONE knob: LLM_THINKING_EFFORT. An earlier build had a second one,
+# LLM_SHOW_REASONING, which conflated "ask the model to think" with "draw the
+# thinking", and a short-lived LLM_SHOW_THINKING_CONTENT that only hid the text.
+# Two valves for one behaviour let a request be told to think and forbidden from
+# showing it in the same breath; effort=none does the disabling, and with nothing
+# emitted there is no second decision left to make.
+#
+# Why disabling stays the default: reasoning tokens are billed out of the SAME
+# LLM_MAX_RESPONSE_TOKENS budget as the answer, so enabling thinking measurably
+# shrank answers (3.2-3.8k chars down to 0.4-2.2k in A/B against the live router)
+# and a truncated answer ends finish_reason=length, which the cache refuses to
+# store. The deployment therefore keeps
 #   LLM_EXTRA_BODY={"chat_template_kwargs":{"enable_thinking":false},
 #                   "reasoning_effort":"none"}
-# which is the right default: reasoning tokens are billed out of the SAME
-# LLM_MAX_RESPONSE_TOKENS budget as the answer, so enabling thinking measurably
-# shrank answers (3.2-3.8k chars down to 0.4-2.2k in A/B against the live
-# router) and a truncated answer ends finish_reason=length, which the cache
-# refuses to store. So thinking stays off unless a deployment explicitly asks
-# for it.
-#
-# But the plugin's own reasoning UI can only render when the upstream actually
-# sends reasoning_content, so a blanket disable also makes that UI dead code.
-# LLM_SHOW_REASONING=true strips just those two suppression keys, which makes
-# the region reachable per-deployment without anyone having to hand-edit a
-# JSON blob and accidentally drop an unrelated key while doing it.
+# and effort "unset" leaves that alone. A visitor picking low/medium/high strips
+# these keys per request, which makes the reasoning region reachable without
+# anyone hand-editing a JSON blob and accidentally dropping an unrelated key.
+
+#: The five values the effort control accepts, in the order the dropdown lists
+#: them. One list at module scope so the parse, the dropdown, the cache gate and
+#: the tests all read the same values -- the class of bug where a UI offers an
+#: option the server silently rejects, or accepts one the UI never shows.
+#:
+#:   none   -- explicitly stop the model thinking, by applying the suppression
+#:             keys below. This is now the only way to disable thinking.
+#:   unset  -- add nothing. The operator's LLM_EXTRA_BODY decides, which is also
+#:             how a route with no notion of effort is left alone. The default.
+#:   low/medium/high -- forward to the upstream under its documented key names.
+#:
+#: "unset" is a real value rather than an absence: with a dropdown, "the operator
+#: configured nothing" and "the visitor cleared the choice" have to be
+#: distinguishable, or the control cannot show its own current state.
+THINKING_EFFORTS = ('none', 'unset', 'low', 'medium', 'high')
+THINKING_EFFORT_DEFAULT = 'unset'
+
+#: Which keys count as "the upstream has been told not to think". Two functions
+#: must agree on exactly this set, so it is named once: reasoning_request_body()
+#: removes them on the way out, and nothing else is allowed to guess at it.
 REASONING_SUPPRESSION_KEYS = ("reasoning_effort",)
 REASONING_SUPPRESSION_NESTED = ("enable_thinking",)
 
 
-# Per-user "thinking" toggle (2026-10-04).
+def _detached_body(body):
+    """Return ``body`` with its one nested mapping copied too.
+
+    A shallow ``dict(extra_body)`` is not enough here. ``chat_template_kwargs``
+    would still alias the plugin-wide ``self.extra_body``, and the result is fed
+    straight into the request body that the tool loop then writes into -- so a
+    single ``body["chat_template_kwargs"][...]=`` on one request would change the
+    payload of every later request, whatever those visitors asked for.
+
+    Only that key needs its own copy: it is the only nested mapping the plugin
+    itself ever reads or writes. Everything else is passed to ``json.dumps`` and
+    never touched, so copying it would be ceremony.
+    """
+    tpl = body.get('chat_template_kwargs')
+    if isinstance(tpl, dict):
+        body = dict(body)
+        body['chat_template_kwargs'] = dict(tpl)
+    return body
+
+
+def reasoning_request_body(extra_body, effort):
+    """Return the extra_body to send upstream for one request.
+
+    ``effort`` is one of THINKING_EFFORTS and drives the thinking knobs:
+
+      * ``unset``  -> the operator's body, unchanged. Nothing is added and
+        nothing is removed, so a route with no concept of effort is left exactly
+        as configured. This is the default.
+      * ``none``   -> suppression applied: ``reasoning_effort='none'`` and
+        ``chat_template_kwargs.enable_thinking=False``. This is now the only way
+        to turn thinking off.
+      * ``low``/``medium``/``high`` -> suppression removed and the effort
+        forwarded under both spellings the ecosystems use, since vLLM-family
+        routers read a top-level ``reasoning_effort`` while chat-template routers
+        read ``enable_thinking`` inside ``chat_template_kwargs``.
+
+    An empty ``chat_template_kwargs`` is dropped rather than sent on the ``none``
+    path, because some routers re-apply a template default when they see an empty
+    object.
+
+    Neither the caller's mapping nor anything reachable from it is mutated or
+    returned by reference: this runs per request against the shared plugin
+    instance, so a returned alias would let one visitor's edit land on every later
+    request regardless of their own setting. See _detached_body.
+    """
+    if not isinstance(extra_body, dict):
+        extra_body = {}
+
+    # Only the five known values are acted on. Anything else -- a value from a
+    # future vocabulary, or a caller that skipped resolve_thinking_effort -- is
+    # treated as "unset" rather than forwarded: sending reasoning_effort="med" to
+    # a strict router is a 400, and a 400 on the answer path is a worse failure
+    # than not thinking. Every production caller validates first; this is the
+    # belt to that brace, and it is the direction that fails safely.
+    if effort not in THINKING_EFFORTS or effort == 'unset':
+        return _detached_body(extra_body)
+
+    if effort == 'none':
+        # Copy first, then apply suppression without disturbing unrelated keys.
+        body = dict(extra_body)
+        for key in REASONING_SUPPRESSION_KEYS:
+            body[key] = 'none'
+        tpl = body.get('chat_template_kwargs')
+        if isinstance(tpl, dict):
+            merged = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
+            merged['enable_thinking'] = False
+            body['chat_template_kwargs'] = merged
+        else:
+            # A non-dict value here is operator-supplied and none of our business.
+            if not isinstance(tpl, str):
+                body['chat_template_kwargs'] = {'enable_thinking': False}
+        return body
+
+    # An explicit effort: clear any suppression the operator left in place, or
+    # the request would ask for thinking and forbid it in the same breath.
+    body = {k: v for k, v in extra_body.items() if k not in REASONING_SUPPRESSION_KEYS}
+    body['reasoning_effort'] = effort
+    tpl = body.get('chat_template_kwargs')
+    merged = {}
+    if isinstance(tpl, dict):
+        merged = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
+    merged['enable_thinking'] = True
+    body['chat_template_kwargs'] = merged
+    return body
+
+# Per-visitor thinking control (2026-10-04; effort model 2026-10-05).
 #
 # Why this is hand-rolled: SearXNG gives a plugin exactly four hooks --
 # init / pre_search / on_result / post_search -- and PluginInfo carries only
@@ -4231,15 +4382,15 @@ REASONING_SUPPRESSION_NESTED = ("enable_thinking",)
 # Preferences.parse_form() silently ignores any form key it does not recognise
 # (it only special-cases engine_, category_, plugin_ and tokens), so a
 # custom <input> in the preferences form would simply be dropped and never
-# reach a cookie. The toggle is therefore rendered by an after_request hook
+# reach a cookie. The control is therefore rendered by an after_request hook
 # (see SXNGPlugin.init) and carried in a cookie the plugin owns.
 #
-# The env var LLM_SHOW_REASONING supplies the default; the cookie, when
-# present, overrides it per visitor.
+# The effort vocabulary and the request-body builder live in the layer above
+# (THINKING_EFFORTS, reasoning_request_body); only the per-request decisions are
+# here, so a deployment that never exposes the control still gets a working,
+# self-consistent thinking model.
 
 THINKING_COOKIE = 'sxng_ai_thinking'
-_THINKING_TRUE = frozenset({'1', 'true', 'on', 'yes'})
-_THINKING_FALSE = frozenset({'0', 'false', 'off', 'no'})
 
 # The markers the provider generator wraps upstream reasoning in, and the ones
 # the cache scrubber removes.  ONE definition, shared by both sides.
@@ -4281,25 +4432,6 @@ def reasoning_is_storable(text):
     return (REASONING_OPEN_TOKEN not in text) and (REASONING_CLOSE_TOKEN not in text)
 
 
-def resolve_thinking(cookie_value, default):
-    """Decide whether this request should stream reasoning.
-
-    The cookie is authoritative when it parses; anything unrecognised (or
-    absent) falls back to the configured default, so a stale or hand-edited
-    cookie can never leave a visitor in a state the operator did not choose.
-    Returns a real bool -- the value is compared with ``is True`` when it is
-    rendered back into the preferences form.
-    """
-    if cookie_value is None:
-        return bool(default)
-    value = str(cookie_value).strip().lower()
-    if value in _THINKING_TRUE:
-        return True
-    if value in _THINKING_FALSE:
-        return False
-    return bool(default)
-
-
 def strip_reasoning_spans(text):
     """Remove reasoning spans from a streamed answer before it is cached.
 
@@ -4330,51 +4462,43 @@ def strip_reasoning_spans(text):
     return out.replace(REASONING_CLOSE_TOKEN, '')
 
 
-def reasoning_request_body(extra_body, show_reasoning):
-    """Return the extra_body to send upstream for one request.
+def resolve_thinking_effort(cookie_value, default):
+    """Decide how much this request should ask the model to think.
 
-    Symmetric on purpose, so the preferences toggle is a real two-way control
-    rather than one that can only ever enable:
+    Returns one of THINKING_EFFORTS. The cookie is authoritative when it holds a
+    recognised value; anything else -- absent, stale, hand-edited, or left behind
+    by an older build that stored "on"/"off" -- falls back to ``default``, so a
+    visitor can never reach a state the operator did not offer.
 
-      * ``show_reasoning`` true  -> the suppression keys are removed, letting a
-        reasoning-capable upstream emit reasoning_content;
-      * ``show_reasoning`` false -> the suppression keys are applied, which
-        actively disables reasoning even on a route that would otherwise think.
-
-    An empty ``chat_template_kwargs`` is dropped rather than sent, because some
-    routers re-apply a template default when they see an empty object.
-
-    The caller's mapping is never mutated: this runs per request against the
-    shared plugin instance, so writing through would leak one visitor's choice
-    into every later request regardless of their own setting.
+    A string, not a bool: "the operator configured nothing" (``unset``) and "the
+    visitor asked for no thinking" (``none``) mean different things upstream and
+    must survive the round trip apart.
     """
-    if not isinstance(extra_body, dict):
-        extra_body = {}
-    if show_reasoning:
-        body = {k: v for k, v in extra_body.items() if k not in REASONING_SUPPRESSION_KEYS}
-        tpl = body.get('chat_template_kwargs')
-        if isinstance(tpl, dict):
-            kept = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
-            if kept:
-                body['chat_template_kwargs'] = kept
-            else:
-                body.pop('chat_template_kwargs', None)
-        return body
+    if cookie_value is not None:
+        value = str(cookie_value).strip().lower()
+        if value in THINKING_EFFORTS:
+            return value
+    return default if default in THINKING_EFFORTS else THINKING_EFFORT_DEFAULT
 
-    # Off: copy first, then apply suppression without disturbing unrelated keys.
-    body = dict(extra_body)
-    for key in REASONING_SUPPRESSION_KEYS:
-        body[key] = 'none'
-    tpl = body.get('chat_template_kwargs')
-    if isinstance(tpl, dict):
-        merged = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
-        merged['enable_thinking'] = False
-        body['chat_template_kwargs'] = merged
-    else:
-        # A non-dict value here is operator-supplied and none of our business.
-        if not isinstance(tpl, str):
-            body['chat_template_kwargs'] = {'enable_thinking': False}
-    return body
+
+def reasoning_expected(effort):
+    """True when this visitor explicitly asked the model to think.
+
+    Drives one decision only: whether the answer takes part in the shared cache.
+    A visitor who asked for a chain of thought is not served a plain row cached by
+    somebody who did not -- that mismatch is what made the old toggle look dead --
+    and their answer is never stored either, because the replay path draws text
+    through the markdown renderer, which knows nothing about the markers and would
+    print them as literal markup.
+
+    ``unset`` is deliberately cacheable. It means "the operator's LLM_EXTRA_BODY
+    decides", so the plugin cannot know whether the model will think; refusing to
+    cache those would silently empty the store for the default configuration,
+    which is the common case. What must never be stored is a chain of thought, and
+    that is enforced unconditionally instead: :func:`strip_reasoning_spans` removes
+    it at the writer and :func:`reasoning_is_storable` refuses it at the door.
+    """
+    return effort in ('low', 'medium', 'high')
 if typing.TYPE_CHECKING:
     from searx.search import SearchWithPlugins
     from searx.extended_types import SXNG_Request
@@ -4395,41 +4519,8 @@ class SXNGPlugin(Plugin):
 
 
 
-    def _ollama_unload_model(self) -> None:
-        try:
-            if self.provider != 'ollama':
-                return
-            if not getattr(self, 'ollama_unload_after', False):
-                return
-            unload_url = (getattr(self, 'ollama_unload_url', '') or '').strip()
-            if not unload_url:
-                return
-
-            conn = None
-            try:
-                conn, path = _get_streaming_connection(unload_url)
-                conn.timeout = 2.0 
-                payload = json.dumps({
-                    "model": self.model,
-                    "messages": [],
-                    "keep_alive": 0
-                })
-                headers = {"Content-Type": "application/json"}
-                if self.api_key and self.api_key not in ('none', 'ollama'):
-                    headers["Authorization"] = f"Bearer {self.api_key}"
-                conn.request("POST", path, body=payload, headers=headers)
-                res = conn.getresponse()
-                res.read()
-                if res.status >= 400:
-                    logger.warning(f"{PLUGIN_NAME}: Ollama unload failed: {res.status} {res.reason}")
-            finally:
-                if conn:
-                    conn.close()
-        except Exception as e:
-            logger.warning(f"{PLUGIN_NAME}: Ollama unload error: {e}")
 
     def _load_config(self):
-        self.interactive = os.getenv('LLM_INTERACTIVE', 'true').lower().strip() in ('true', '1', 'yes', 'on')
         self.question_mark_required = os.getenv('LLM_QUESTION_MARK_REQUIRED', 'false').lower().strip() in ('true', '1', 'yes', 'on')
         raw_provider = os.getenv('LLM_PROVIDER', '').lower().strip()
         
@@ -4475,21 +4566,17 @@ class SXNGPlugin(Plugin):
 
         # LLM_MAX_RESPONSE_TOKENS caps one generated response -- it becomes
         # the upstream max_tokens field -- and is NOT the model context window.
-        # Reasoning is billed out of the same budget and is added back
-        # separately at the request site; see the note above the reasoning
-        # helpers for the measured effect of getting that wrong.
+        # It is the only token valve there is: reasoning is billed out of this same
+        # budget, so turning thinking on shrinks the answer. That is why the default
+        # is high and why there is no second knob adding headroom back -- one number
+        # to reason about, measured effect documented above the reasoning helpers.
         try:
-            self.max_tokens = max(1, int(os.getenv('LLM_MAX_RESPONSE_TOKENS', 500)))
+            self.max_tokens = max(1, int(os.getenv('LLM_MAX_RESPONSE_TOKENS', MAX_RESPONSE_TOKENS_DEFAULT)))
         except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_RESPONSE_TOKENS value. Enforcing default (500).")
-            self.max_tokens = 500
-        try:
-            self.reasoning_max_tokens = max(0, int(os.getenv('LLM_REASONING_MAX_TOKENS', 0)))
-        except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_REASONING_MAX_TOKENS value. Enforcing default (0).")
-            self.reasoning_max_tokens = 0
+            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_RESPONSE_TOKENS value. Enforcing default ({MAX_RESPONSE_TOKENS_DEFAULT}).")
+            self.max_tokens = MAX_RESPONSE_TOKENS_DEFAULT
         self.extra_body = {}
-        raw_extra_body = os.getenv('LLM_EXTRA_BODY', '').strip()
+        raw_extra_body = os.getenv('LLM_EXTRA_BODY', EXTRA_BODY_DEFAULT).strip() or EXTRA_BODY_DEFAULT
         if raw_extra_body:
             try:
                 parsed = json.loads(raw_extra_body)
@@ -4500,34 +4587,44 @@ class SXNGPlugin(Plugin):
             except json.JSONDecodeError as e:
                 logger.warning(f"{PLUGIN_NAME}: Invalid JSON in LLM_EXTRA_BODY ({e}). Ignoring.")
         try:
-            self.temperature = float(os.getenv('LLM_TEMPERATURE', 0.2))
+            self.temperature = float(os.getenv('LLM_TEMPERATURE', TEMPERATURE_DEFAULT))
         except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_TEMPERATURE value. Enforcing default (0.2).")
-            self.temperature = 0.2
+            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_TEMPERATURE value. Enforcing default ({TEMPERATURE_DEFAULT}).")
+            self.temperature = TEMPERATURE_DEFAULT
+        # One number, one tier: the first N results go into the prompt in full.
+        # There used to be a second, "shallow" tier listing titles only; it
+        # doubled the source count with text the model could not cite anything
+        # from, and two knobs had to be held in mind to answer "how much context
+        # does this question get?".
         try:
-            self.context_deep_count = max(0, int(os.getenv('LLM_CONTEXT_DEEP_COUNT', 5)))
+            self.max_results_in_context = max(0, int(os.getenv('LLM_MAX_RESULTS_IN_CONTEXT', MAX_RESULTS_IN_CONTEXT_DEFAULT)))
         except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_CONTEXT_DEEP_COUNT value. Enforcing default (5).")
-            self.context_deep_count = 5
-        try:
-            self.context_shallow_count = max(0, int(os.getenv('LLM_CONTEXT_SHALLOW_COUNT', 15)))
-        except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_CONTEXT_SHALLOW_COUNT value. Enforcing default (15).")
-            self.context_shallow_count = 15
+            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_RESULTS_IN_CONTEXT value. Enforcing default ({MAX_RESULTS_IN_CONTEXT_DEFAULT}).")
+            self.max_results_in_context = MAX_RESULTS_IN_CONTEXT_DEFAULT
 
         self.allowed_tabs = set(t.strip() for t in os.getenv('LLM_TABS', DEFAULT_TABS).split(','))
-        # Off by default, and deliberately NOT derived from extra_body: an operator
-        # may leave the suppression keys out for other reasons, so the flag has to
-        # say what this deployment wants rather than guess at it. (Python comments
-        # here, not /* */ -- this file is compiled by CPython.)
-        self.show_reasoning = os.getenv('LLM_SHOW_REASONING', 'false').lower().strip() in ('true', '1', 'yes', 'on')
+        # How much the model may think, for visitors who have not chosen. A
+        # string, not a bool: "unset" means do not touch the operator's
+        # LLM_EXTRA_BODY at all, which is the safe default for a route with no
+        # notion of effort; "none" is now the explicit way to forbid thinking.
+        # Rejecting an unknown value loudly matters: a typo like "med" would
+        # otherwise silently mean "no thinking" and read as the router ignoring
+        # the setting. (Python comments here, not /* */ -- compiled by CPython.)
+        _effort_raw = os.getenv('LLM_THINKING_EFFORT', THINKING_EFFORT_DEFAULT).strip().lower()
+        if _effort_raw not in THINKING_EFFORTS:
+            logger.warning(f"{PLUGIN_NAME}: Invalid LLM_THINKING_EFFORT value {_effort_raw!r}. Enforcing default ({THINKING_EFFORT_DEFAULT}).")
+            _effort_raw = THINKING_EFFORT_DEFAULT
+        self.thinking_effort = _effort_raw
         self.collapsed = os.getenv('LLM_COLLAPSED', 'true').lower().strip() in ('true', '1', 'yes', 'on')
         self.hide_native_answers = os.getenv('LLM_HIDE_NATIVE_ANSWERS', 'true').lower().strip() in ('true', '1', 'yes', 'on')
-        # Self-directed web search, off by default: it changes what a question
-        # costs (extra completions, extra engine hits against rate-limited
-        # engines) as well as what it returns, so it has to be a deployment
-        # decision rather than a surprise.
-        self.self_web_search = os.getenv('LLM_SELF_WEB_SEARCH_TOOL', 'false').lower().strip() in ('true', '1', 'yes', 'on')
+        # Self-directed web search. ON by default: a search answer that can pull
+        # its own sources is the point of the plugin, and leaving it off meant the
+        # feature existed only where someone remembered to set the variable.
+        # The cost is real and bounded elsewhere -- each search is an extra
+        # completion plus an engine hit, and engines are rate-limited externally --
+        # so LLM_MAX_CONSECUTIVE_TOOL_CALLS and the wall-clock budget below are the
+        # containment, not this flag.
+        self.self_web_search = os.getenv('LLM_SELF_WEB_SEARCH_TOOL', 'true').lower().strip() in ('true', '1', 'yes', 'on')
         try:
             _calls = int(os.getenv('LLM_MAX_CONSECUTIVE_TOOL_CALLS', WEB_SEARCH_MAX_CALLS_DEFAULT))
         except ValueError:
@@ -4557,25 +4654,11 @@ class SXNGPlugin(Plugin):
             raw_url = f"https://{raw_url}"
         self.endpoint_url = raw_url
         
-        self.ollama_unload_after = os.getenv('LLM_OLLAMA_UNLOAD_AFTER', 'false').lower().strip() in ('true', '1', 'yes', 'on')
-        self.ollama_unload_url = ''
-        if self.provider == 'ollama' and self.ollama_unload_after:
-            try:
-                p = urlparse(self.endpoint_url)
-                scheme = p.scheme or 'http'
-                host = p.hostname or 'localhost'
-                port = p.port
-                netloc = f"{host}:{port}" if port else host
-                self.ollama_unload_url = f"{scheme}://{netloc}/api/chat"
-            except Exception:
-                self.ollama_unload_url = "http://localhost:11434/api/chat"
         server_secret = settings.get('server', {}).get('secret_key', '')
         if not server_secret or server_secret == 'ultrasecretkey':
             logger.warning(f"{PLUGIN_NAME}: SearXNG server.secret_key is unset or default ('ultrasecretkey'); tokens are insecure!")
         self.secret = hashlib.sha256(f"ai_answers_{server_secret}".encode()).hexdigest()
         
-        self.system_prompt = os.getenv('LLM_SYSTEM_PROMPT', '').strip()
-
         # Server-side answer cache.  Enabled unless explicitly turned off: the
         # point of running a local model is to not generate the same answer
         # twice, so the default favours caching.
@@ -4586,9 +4669,9 @@ class SXNGPlugin(Plugin):
             logger.warning(f"{PLUGIN_NAME}: bad LLM_CACHE_TTL_DAYS, using {CACHE_TTL_DAYS_DEFAULT}")
             ttl_days = CACHE_TTL_DAYS_DEFAULT
         try:
-            max_rows = int(os.getenv('LLM_CACHE_MAX_ROWS', str(CACHE_MAX_ROWS_DEFAULT)))
+            max_rows = int(os.getenv('LLM_CACHE_MAX', str(CACHE_MAX_ROWS_DEFAULT)))
         except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: bad LLM_CACHE_MAX_ROWS, using {CACHE_MAX_ROWS_DEFAULT}")
+            logger.warning(f"{PLUGIN_NAME}: bad LLM_CACHE_MAX, using {CACHE_MAX_ROWS_DEFAULT}")
             max_rows = CACHE_MAX_ROWS_DEFAULT
         if ttl_days <= 0:
             ttl_days = CACHE_TTL_DAYS_DEFAULT
@@ -4623,12 +4706,12 @@ class SXNGPlugin(Plugin):
             logger.warning(f"{PLUGIN_NAME}: LLM_KEY is not set; the AI answer box will not activate.")
         logger.info(
             f"{PLUGIN_NAME}: provider={self.provider} model={self.model} endpoint={self.endpoint_url} "
-            f"max_response_tokens={self.max_tokens}"
+            f"max_response_tokens={self.max_tokens} thinking_effort={self.thinking_effort}"
         )
 
     def _parse_aux_results(self, raw_results, raw_infoboxes, raw_answers):
         results = []
-        limit = self.context_deep_count + self.context_shallow_count
+        limit = self.max_results_in_context
         for r in raw_results[:limit]:
             # MainResult (attribute access) and LegacyResult (dict access)
             if hasattr(r, 'title'):
@@ -4670,7 +4753,7 @@ class SXNGPlugin(Plugin):
 
 
 
-    # ---- preferences-page toggle -------------------------------------------
+    # ---- preferences-page control ------------------------------------------
     #
     # Rendered into SearXNG's own /preferences page rather than registered as a
     # preference, because the plugin API offers no way to do the latter (see the
@@ -4681,44 +4764,83 @@ class SXNGPlugin(Plugin):
     # Deliberately defensive: if a future SearXNG changes that markup, the
     # anchor simply is not found and the page is returned untouched -- the
     # feature disappears instead of corrupting the settings page.
+    #
+    # Markup follows SearXNG's own select rows (see the language and safesearch
+    # rows it renders): legend carries id="pref_*", the select points at it with
+    # aria-labelledby and at the description with aria-describedby, the option
+    # carries selected="selected", and no class is needed because the theme styles
+    # select inside .value directly. A checkbox used to live here; it became a
+    # dropdown when thinking gained more than two states.
 
     #: Unique to the plugin row SearXNG builds from PluginInfo.
     _PREF_ANCHOR = b'id="plugin_labelledbyai_answers"'
     _PREF_ROW_END = b'</fieldset>'
 
-    #: Static markup only. Nothing from the request, the cookie value, or the
-    #: model is ever interpolated, so the injection point is not an XSS surface
-    #: even though this page ships without a CSP header. The checkbox state is
-    #: rendered as the literal word "checked" or nothing at all.
+    #: Display names for the dropdown, keyed by the values the server accepts.
+    #: The option LIST is generated from THINKING_EFFORTS, so this dict can only
+    #: ever change the wording: a missing label falls back to the raw value rather
+    #: than silently dropping a choice the server supports.
+    _THINKING_EFFORT_LABELS = {
+        'none': 'Off',
+        'unset': 'Server default',
+        'low': 'Low',
+        'medium': 'Medium',
+        'high': 'High',
+    }
+
+    #: One %s per interpolation, and every interpolated value is a module
+    #: constant. Nothing from the request, the cookie, or the model reaches this
+    #: string, so the injection point is not an XSS surface even though this page
+    #: ships without a CSP header: the option list is built from THINKING_EFFORTS
+    #: and the labels above, and resolve_thinking_effort guarantees the selected
+    #: value is one of those five even from a hand-edited cookie.
     _PREF_ROW_TEMPLATE = (
-        '<fieldset><legend id="pref_sxng_ai_thinking">AI reasoning</legend>'
-        '<div class="value"><input type="checkbox" id="sxng-ai-thinking"'
-        ' class="checkbox-onoff reversed-checkbox"'
-        ' aria-labelledby="sxng_ai_thinking_desc"%s></div>'
-        '<div class="description" id="sxng_ai_thinking_desc">'
-        "Stream the model's reasoning into the answer box. Takes effect"
-        ' immediately. Answers generated with reasoning are never stored in the'
-        ' shared cache, so a thought process cannot be replayed to someone who'
-        ' did not ask for it; those answers are generated fresh each time.</div></fieldset>'
+        '<fieldset><legend id="pref_sxng_ai_thinking">AI thinking</legend>'
+        '<div class="value"><select id="sxng-ai-thinking"'
+        ' aria-labelledby="pref_sxng_ai_thinking"'
+        ' aria-describedby="desc_sxng_ai_thinking">%s</select></div>'
+        '<div class="description" id="desc_sxng_ai_thinking">'
+        "How much the model may reason before answering. When it does, the answer"
+        ' shows a collapsible thought disclosure. Answers generated with an'
+        ' explicit thinking level are never stored in the shared cache, so a'
+        ' thought process cannot be replayed to someone who did not ask for'
+        ' them.</div></fieldset>'
         '<script>(function(){'
-        'var c=document.getElementById("sxng-ai-thinking");'
-        'if(!c){return;}'
-        'c.addEventListener("change",function(){'
-        'document.cookie="%s="+(c.checked?"on":"off")+";path=/;max-age=31536000;SameSite=Lax";'
+        'var s=document.getElementById("sxng-ai-thinking");'
+        'if(!s){return;}'
+        's.addEventListener("change",function(){'
+        'document.cookie="%s="+encodeURIComponent(s.value)+";path=/;max-age=31536000;SameSite=Lax";'
         '});'
         '})();</script>'
     )
 
-    def _thinking_preference_html(self, show_reasoning):
-        """Build the toggle row. ``show_reasoning`` is a bool, never request
-        data, so the only two possible renderings are ' checked' or ''."""
+    def _thinking_options_html(self, effort):
+        """The <option> elements, in THINKING_EFFORTS order, with ``effort`` selected.
+
+        Generated from the server's own tuple so the control cannot offer a value
+        the parse rejects, or omit one it accepts -- the failure mode where a UI
+        and a validator each keep their own list and drift apart.
+        """
+        out = []
+        for value in THINKING_EFFORTS:
+            label = self._THINKING_EFFORT_LABELS.get(value, value)
+            # `selected` is the literal attribute or the empty string; both sides
+            # of the comparison come from module constants.
+            chosen = ' selected="selected"' if value == effort else ''
+            out.append('<option value="%s"%s>%s</option>' % (value, chosen, label))
+        return ''.join(out)
+
+    def _thinking_preference_html(self, effort):
+        """Build the dropdown row. ``effort`` is a value from THINKING_EFFORTS,
+        never request data, so the only renderings possible are the five options
+        with exactly one marked selected."""
         return self._PREF_ROW_TEMPLATE % (
-            ' checked' if show_reasoning is True else '',
+            self._thinking_options_html(effort),
             THINKING_COOKIE,
         )
 
     def _inject_thinking_preference(self, response):
-        """after_request hook: add the toggle to /preferences only.
+        """after_request hook: add the control to /preferences only.
 
         Guards run cheapest-first so normal searches pay nothing: a path test,
         then a status/mimetype test, then the body search.
@@ -4739,9 +4861,13 @@ class SXNGPlugin(Plugin):
                 return response
             insert_at = row_end + len(self._PREF_ROW_END)
 
-            show_reasoning = resolve_thinking(
-                request.cookies.get(THINKING_COOKIE), self.show_reasoning)
-            row = self._thinking_preference_html(show_reasoning).encode('utf-8')
+            # Show the EFFECTIVE choice: the cookie when it holds a known value,
+            # otherwise the deployment default. Reading the cookie straight back
+            # would let a stale value from an older build render a control with
+            # nothing selected.
+            effort = resolve_thinking_effort(
+                request.cookies.get(THINKING_COOKIE), self.thinking_effort)
+            row = self._thinking_preference_html(effort).encode('utf-8')
 
             # Already injected (e.g. an error page re-entering the hook): leave
             # it alone rather than stacking a second control.
@@ -4754,7 +4880,7 @@ class SXNGPlugin(Plugin):
                 response.headers.pop(header, None)
             response.set_data(body[:insert_at] + row + body[insert_at:])
         except Exception as exc:  # noqa: BLE001 - never break the settings page
-            self.log.debug('%s: could not add the reasoning toggle: %s', PLUGIN_NAME, exc)
+            self.log.debug('%s: could not add the thinking control: %s', PLUGIN_NAME, exc)
         return response
     def init(self, app):
         if not self.provider:
@@ -4794,8 +4920,9 @@ class SXNGPlugin(Plugin):
 
             # Same cookie, same default, same function as the stream path: two
             # readings of the preference that could disagree is how this bug hid.
-            entry = self.cache.get(q, lang, resolve_thinking(
-                request.cookies.get(THINKING_COOKIE), self.show_reasoning))
+            entry = self.cache.get(q, lang, reasoning_expected(
+                resolve_thinking_effort(
+                    request.cookies.get(THINKING_COOKIE), self.thinking_effort)))
             if not entry:
                 abort(404)
 
@@ -4927,13 +5054,19 @@ class SXNGPlugin(Plugin):
             # generators keep their closure on it.
             stream_status = {'finish_reason': None}
 
-            # Per-visitor reasoning preference. Read once here and closed over by
-            # both the request-body build below and the cache wrapper, so a single
-            # stream cannot disagree with itself about whether it was thinking.
-            # A plain local: nothing rebinds it, so closure reads are safe (unlike
-            # stream_status, which the generators must mutate).
-            show_reasoning = resolve_thinking(
-                request.cookies.get(THINKING_COOKIE), self.show_reasoning)
+            # Per-visitor thinking preference, resolved once. Two locals because
+            # two things are decided apart: what to ask the upstream for
+            # (thinking_effort) and whether this answer may take part in the
+            # shared cache (thinking_expected).
+            #
+            # Both read the same cookie with the same function as the cache route
+            # below -- two readings of the preference that could disagree is
+            # exactly how the original toggle bug hid. Plain locals: nothing
+            # rebinds them, so closure reads are safe (unlike stream_status, which
+            # the generators must mutate).
+            thinking_effort = resolve_thinking_effort(
+                request.cookies.get(THINKING_COOKIE), self.thinking_effort)
+            thinking_expected = reasoning_expected(thinking_effort)
 
             if not self.api_key:
                 return Response("Missing API key or query", status=400)
@@ -4941,8 +5074,10 @@ class SXNGPlugin(Plugin):
             today = time.strftime("%Y-%m-%d")
             lang_instruction = f" Respond in {lang}." if lang not in ('all', 'auto') else ""
 
-            base_sys = self.system_prompt if self.system_prompt else "You are a direct, citation-accurate search synthesis engine."
-            SYSTEM = f"{base_sys} Today is {today}.{lang_instruction}"
+            # The date and the language are appended per request; they are the
+            # only parts that vary, and the prompt above is a constant so it can
+            # be read in one place.
+            SYSTEM = f"{SYSTEM_PROMPT} Today is {today}.{lang_instruction}"
             max_source_idx = 0
             if context_text:
                 indices = re.findall(r'\[(\d+)\]', context_text)
@@ -4955,7 +5090,7 @@ class SXNGPlugin(Plugin):
                 "Do not use filler words, transitions, or meta-commentary.",
                 "Never explain your process. The user expects a direct response.",
                 # Local patch (2026-09-29): the answer box renders a safe markdown
-                # subset, so ask for it. Updated (2026-09-30) to match LLM_SYSTEM_PROMPT,
+                # subset, so ask for it. Updated (2026-09-30) to match SYSTEM_PROMPT,
                 # which asks for tables, quote blocks and links: the previous "No
                 # headings, no tables, no links" clause was appended AFTER that persona
                 # and silently cancelled it. Raw HTML stays banned -- the renderer only
@@ -4964,7 +5099,7 @@ class SXNGPlugin(Plugin):
                 # actually emits them.
                 "Format: markdown subset only - ## headings, **bold**, *italic*, `code`, > quote blocks, - bullet lists, 1. numbered lists, pipe tables (with a |---| separator row), [label](https://url) links, and `---` horizontal rules between sections. Use REAL newlines to separate sections; put each table row on its own line. No raw HTML tags, no images, no scripts.",
                 # local patch (2026-09-29): the upstream "Target response length: ~N words"
-                # clause is removed - length targets must not fight LLM_SYSTEM_PROMPT.
+                # clause is removed - length targets must not fight SYSTEM_PROMPT.
                 "High density: Expert-briefing level.",
                 "If sources and general knowledge are insufficient, respond with 'Insufficient information to answer.'"
             ]
@@ -4976,7 +5111,7 @@ class SXNGPlugin(Plugin):
             else:
                 task = "ANSWER FIRST: Lead with the direct answer. No preamble, no context-setting."
 
-            grounding = "GROUNDING: KNOWLEDGE GRAPH > DEEP > SHALLOW." if context_text else "GROUNDING: No sources available. Use general knowledge and cite as [*] which means based on general knowledge."
+            grounding = "GROUNDING: KNOWLEDGE GRAPH > SOURCES." if context_text else "GROUNDING: No sources available. Use general knowledge and cite as [*] which means based on general knowledge."
             history_rule = "HISTORY: Refer to prior exchange for context. Ideally, do not repeat any claims." if prev_answer else None
 
             instructions = [task] + CORE_RULES + [grounding]
@@ -5011,7 +5146,7 @@ class SXNGPlugin(Plugin):
                     payload = json.dumps({
                         "systemInstruction": {"parts": [{"text": system_message}]},
                         "contents": [{"parts": [{"text": user_message}]}],
-                        "generationConfig": {"maxOutputTokens": min((self.max_tokens + self.reasoning_max_tokens) * 4, 8192), "temperature": self.temperature}
+                        "generationConfig": {"maxOutputTokens": min(self.max_tokens * 4, 8192), "temperature": self.temperature}
                     })
                     conn.request("POST", path, body=payload.encode('utf-8'), headers={"Content-Type": "application/json"})
                     res = conn.getresponse()
@@ -5102,10 +5237,10 @@ class SXNGPlugin(Plugin):
                         "model": self.model,
                         "messages": messages,
                         "stream": True,
-                        "max_tokens": self.max_tokens + self.reasoning_max_tokens,
+                        "max_tokens": self.max_tokens,
                         "temperature": self.temperature
                     }
-                    body.update(reasoning_request_body(self.extra_body, show_reasoning))
+                    body.update(reasoning_request_body(self.extra_body, thinking_effort))
                     if tool_mode:
                         body["tools"] = [WEB_SEARCH_TOOL_SCHEMA]
                         body["tool_choice"] = tool_mode
@@ -5491,7 +5626,7 @@ class SXNGPlugin(Plugin):
                     return
                 try:
                     self.cache.put(cached_query, cached_lang, text, finish_reason,
-                                   show_reasoning)
+                                   thinking_expected)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(f"{PLUGIN_NAME}: answer cache write failed: {exc}")
 
@@ -5524,19 +5659,6 @@ class SXNGPlugin(Plugin):
             if cache_worthy:
                 generator = caching(generator)
 
-            if self.provider == 'ollama' and getattr(self, 'ollama_unload_after', False):
-
-                gen_fn = generator
-
-                def generator():
-
-                    try:
-
-                        yield from gen_fn()
-
-                    finally:
-
-                        self._ollama_unload_model()
             return Response(generator(), mimetype='text/event-stream', headers={
                 'X-Accel-Buffering': 'no',
                 'Cache-Control': 'no-cache, no-store',
@@ -5573,8 +5695,8 @@ class SXNGPlugin(Plugin):
         if knowledge_graph_lines:
             context_parts.append("KNOWLEDGE GRAPH:\n" + "\n".join(knowledge_graph_lines))
         
-        deep_lines = []
-        for i, r in enumerate(clean_results[:self.context_deep_count]):
+        source_lines = []
+        for i, r in enumerate(clean_results[:self.max_results_in_context]):
             url = r.get('url', '')
             result_urls.append(url)
             domain = urlparse(url).netloc.replace('www.', '')
@@ -5582,25 +5704,10 @@ class SXNGPlugin(Plugin):
             title = r.get('title', '').replace('\n', ' ').strip()
             content = str(r.get('content', '')).replace('\n', ' ').strip()[:800]
             idx = i + 1 + offset
-            deep_lines.append(f"[{idx}] {domain}{date_str}: {title}: {content}")
+            source_lines.append(f"[{idx}] {domain}{date_str}: {title}: {content}")
         
-        if deep_lines:
-            context_parts.append("DEEP SOURCES:\n" + "\n".join(deep_lines))
-            
-        if self.context_shallow_count > 0:
-            shallow_lines = []
-            start_idx = self.context_deep_count
-            end_idx = self.context_deep_count + self.context_shallow_count
-            for i, r in enumerate(clean_results[start_idx:end_idx]):
-                url = r.get('url', '')
-                result_urls.append(url)
-                domain = urlparse(url).netloc.replace('www.', '')
-                title = r.get('title', '').replace('\n', ' ').strip()[:60]
-                idx = i + 1 + start_idx + offset
-                shallow_lines.append(f"[{idx}] {domain}: {title}")
-            
-            if shallow_lines:
-                context_parts.append("SHALLOW SOURCES (headlines):\n" + "\n".join(shallow_lines))
+        if source_lines:
+            context_parts.append("SOURCES:\n" + "\n".join(source_lines))
         
         return "\n\n".join(context_parts), result_urls
 
@@ -5714,7 +5821,7 @@ class SXNGPlugin(Plugin):
             safe_json = lambda x: json.dumps(x).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
             
             b64_context = base64.b64encode(context_str.encode('utf-8')).decode('utf-8')
-            total_context_count = self.context_deep_count + self.context_shallow_count
+            total_context_count = self.max_results_in_context
             
             # One slice feeds both lists: raw_urls and js_sources are built from the
             # same array in the same order, so sources[i] describes urls[i] by
@@ -5732,7 +5839,12 @@ class SXNGPlugin(Plugin):
             js_tk = safe_json(tk)
             js_script_root = safe_json((request.script_root if request else '').rstrip('/'))
 
-            is_interactive = self.interactive
+            # Interactive mode is unconditional now: the composer, copy button
+            # and expand control are the product, and shipping them disabled left
+            # a second, never-exercised copy of every answer surface. The name
+            # stays as a constant because the templates branch on it; those
+            # branches are now dead by construction.
+            is_interactive = True
             collapsed_class = "sxng-collapsed" if getattr(self, "collapsed", True) else ""
             hide_native = getattr(self, "hide_native_answers", True)
             

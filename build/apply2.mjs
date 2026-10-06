@@ -10,10 +10,15 @@ function sub(a, b, l, e = 1) {
 }
 
 // ------------------------------------------------- 1. build the cache at config
-sub(`        self.system_prompt = os.getenv('LLM_SYSTEM_PROMPT', '').strip()
+// Anchored on the secret derivation rather than on the old
+// `self.system_prompt = os.getenv('LLM_SYSTEM_PROMPT', ...)` line: that read was
+// removed when the prompt moved into the source as SYSTEM_PROMPT, and this
+// anchor is stable regardless of what the config parser above it looks like.
+sub(`        self.secret = hashlib.sha256(f"ai_answers_{server_secret}".encode()).hexdigest()
+        
 `,
-`        self.system_prompt = os.getenv('LLM_SYSTEM_PROMPT', '').strip()
-
+`        self.secret = hashlib.sha256(f"ai_answers_{server_secret}".encode()).hexdigest()
+        
         # Server-side answer cache.  Enabled unless explicitly turned off: the
         # point of running a local model is to not generate the same answer
         # twice, so the default favours caching.
@@ -24,9 +29,9 @@ sub(`        self.system_prompt = os.getenv('LLM_SYSTEM_PROMPT', '').strip()
             logger.warning(f"{PLUGIN_NAME}: bad LLM_CACHE_TTL_DAYS, using {CACHE_TTL_DAYS_DEFAULT}")
             ttl_days = CACHE_TTL_DAYS_DEFAULT
         try:
-            max_rows = int(os.getenv('LLM_CACHE_MAX_ROWS', str(CACHE_MAX_ROWS_DEFAULT)))
+            max_rows = int(os.getenv('LLM_CACHE_MAX', str(CACHE_MAX_ROWS_DEFAULT)))
         except ValueError:
-            logger.warning(f"{PLUGIN_NAME}: bad LLM_CACHE_MAX_ROWS, using {CACHE_MAX_ROWS_DEFAULT}")
+            logger.warning(f"{PLUGIN_NAME}: bad LLM_CACHE_MAX, using {CACHE_MAX_ROWS_DEFAULT}")
             max_rows = CACHE_MAX_ROWS_DEFAULT
         if ttl_days <= 0:
             ttl_days = CACHE_TTL_DAYS_DEFAULT

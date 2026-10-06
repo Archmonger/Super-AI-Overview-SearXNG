@@ -23,64 +23,58 @@ const CACHE_NEW = [
 /* 1. Pure helpers: module level, inside the region the host unit test extracts. */
 sub(`if typing.TYPE_CHECKING:`, F('py_think.txt') + `if typing.TYPE_CHECKING:`, 'helpers/module-level');
 
-/* 2. The toggle must decide per REQUEST, not per process. */
+/* 2. The control must decide per REQUEST, not per process. */
 sub(`            stream_status = {'finish_reason': None}
             
             if not self.api_key:`,
 `            stream_status = {'finish_reason': None}
 
-            # Per-visitor reasoning preference. Read once here and closed over by
-            # both the request-body build below and the cache wrapper, so a single
-            # stream cannot disagree with itself about whether it was thinking.
-            # A plain local: nothing rebinds it, so closure reads are safe (unlike
-            # stream_status, which the generators must mutate).
-            show_reasoning = resolve_thinking(
-                request.cookies.get(THINKING_COOKIE), self.show_reasoning)
+            # Per-visitor thinking preference, resolved once. Two locals because
+            # two things are decided apart: what to ask the upstream for
+            # (thinking_effort) and whether this answer may take part in the
+            # shared cache (thinking_expected).
+            #
+            # Both read the same cookie with the same function as the cache route
+            # below -- two readings of the preference that could disagree is
+            # exactly how the original toggle bug hid. Plain locals: nothing
+            # rebinds them, so closure reads are safe (unlike stream_status, which
+            # the generators must mutate).
+            thinking_effort = resolve_thinking_effort(
+                request.cookies.get(THINKING_COOKIE), self.thinking_effort)
+            thinking_expected = reasoning_expected(thinking_effort)
 
             if not self.api_key:`, 'wire/per-request-flag');
 
-/* 3. Symmetric body build replaces the strip-only helper -- and then retires it.
-       Once the call site moves, strip_reasoning_suppression() has no callers
-       left, and leaving it in place is worse than harmless: flagtest.py was
-       exercising it, so 22 green assertions certified a function nothing runs
-       while the live path went untested. The text to delete is taken from the
-       same fragment layer 3 installed it from, never hand-transcribed. */
-sub(`                    body.update(strip_reasoning_suppression(self.extra_body, self.show_reasoning))`,
-`                    body.update(reasoning_request_body(self.extra_body, show_reasoning))`, 'wire/body');
-
-{
-    const flag = fs.readFileSync('thparts/py_flag.txt', 'utf8');
-    const at = flag.indexOf('def strip_reasoning_suppression(');
-    if (at < 0) { console.log('FAIL [retire-helper] no helper in py_flag.txt'); process.exit(1); }
-    const dead = flag.slice(at).replace(/\s+$/, '\n\n');
-    if (S.split(dead).length - 1 !== 1) {
-        console.log('FAIL [retire-helper] dead helper did not match exactly once');
-        process.exit(1);
-    }
-    S = S.split(dead).join('');
-    console.log('ok retire-helper');
-}
+/* 3. Point the one upstream body build at the REQUEST rather than the process.
+       Layer 3 already made this call site valid using the deployment default;
+       here it becomes per-visitor. The distinction is load-bearing: a plugin
+       instance is shared by every request, so reading self.thinking_effort from
+       inside the route would make one visitor's dropdown choice leak into the
+       next visitor's request. */
+sub(`                    body.update(reasoning_request_body(self.extra_body, self.thinking_effort))`,
+`                    body.update(reasoning_request_body(self.extra_body, thinking_effort))`, 'wire/body');
 
 /* 4. The cache must never store the chain of thought. */
 sub(CACHE_OLD, CACHE_NEW, 'wire/cache-strip');
 
-/* 4b. The toggle has to reach the cache on both sides.
+/* 4b. The preference has to reach the cache on both sides.
        The read route decided the answer's shape without consulting the visitor's
        preference, so the first person to ask a question fixed its shape for
-       everyone: a row generated with thinking off came back for a visitor who
-       had turned it on, and a missing thought panel reads as a dead checkbox.
-       get() and put() now refuse thinking requests outright -- the store is a
-       plain-text cache and renderCached() draws markdown, which knows nothing
-       about the markers. */
+       everyone: a row generated with no thinking came back for a visitor who had
+       asked for it, and a missing thought panel reads as a dead control.
+       get() and put() now refuse an explicit-thinking request outright -- the
+       store is a plain-text cache and renderCached() draws markdown, which knows
+       nothing about the markers. "unset" stays cacheable: see reasoning_expected. */
 sub(`            entry = self.cache.get(q, lang)`,
 `            # Same cookie, same default, same function as the stream path: two
             # readings of the preference that could disagree is how this bug hid.
-            entry = self.cache.get(q, lang, resolve_thinking(
-                request.cookies.get(THINKING_COOKIE), self.show_reasoning))`, 'wire/cache-read');
+            entry = self.cache.get(q, lang, reasoning_expected(
+                resolve_thinking_effort(
+                    request.cookies.get(THINKING_COOKIE), self.thinking_effort)))`, 'wire/cache-read');
 
 sub(`                    self.cache.put(cached_query, cached_lang, text, finish_reason)`,
 `                    self.cache.put(cached_query, cached_lang, text, finish_reason,
-                                   show_reasoning)`, 'wire/cache-write');
+                                   thinking_expected)`, 'wire/cache-write');
 
 /* 5. Preferences-page injector: method + registration inside init(). */
 sub(`    def init(self, app):
@@ -97,8 +91,10 @@ F('py_row.txt').replace(/\n+$/, '\n') + `    def init(self, app):
 fs.writeFileSync(T, S);
 
 const bad = [];
-for (const [n, want] of [['def resolve_thinking(', 1], ['def strip_reasoning_spans(', 1],
-                          ['def reasoning_request_body(', 1], ['THINKING_COOKIE = ', 1],
+for (const [n, want] of [['def resolve_thinking_effort(', 1], ['def strip_reasoning_spans(', 1],
+                          ['def reasoning_request_body(', 1], ['def reasoning_expected(', 1],
+                          ['THINKING_COOKIE = ', 1],
+                          ['THINKING_EFFORTS = (', 1], ['THINKING_EFFORT_DEFAULT = ', 1],
                           ['def _inject_thinking_preference(self, response):', 1],
                           ['app.after_request(self._inject_thinking_preference)', 1],
                           // stream path + the preferences row + the cache read route.
@@ -114,6 +110,29 @@ for (const [n, want] of [['def resolve_thinking(', 1], ['def strip_reasoning_spa
 if (S.includes('strip_reasoning_suppression(self.extra_body')) bad.push('body build not migrated');
 if (S.includes('def strip_reasoning_suppression(')) bad.push('dead helper still shipped');
 if (!/cache_answer\(strip_reasoning_spans\(/.test(S)) bad.push('cache does not strip reasoning');
+/* The effort model replaced a boolean; a leftover CALL means a call site was
+   missed, and Python would raise at request time rather than at import -- exactly
+   the class of failure a build-time check exists for.
+
+   Matched as calls/reads, never as substrings: the fragments deliberately name the
+   retired variables in prose to explain why the code is shaped this way, and a
+   check that punishes documentation gets the documentation deleted. */
+for (const [re, label] of [
+    [/\bresolve_thinking\s*\(/, 'the boolean resolver is still called'],
+    [/\breasoning_is_displayed\s*\(/, 'the removed display predicate is still called'],
+    [/\bshow_reasoning\b/, 'the old boolean is still referenced'],
+    [/os\.getenv\(\s*['"]LLM_SHOW_REASONING/, 'the old display flag is still read'],
+    [/os\.getenv\(\s*['"]LLM_SHOW_THINKING_CONTENT/, 'the removed display flag is still read'],
+]) {
+    const at = [...S.matchAll(new RegExp(re.source, 'g'))]
+        .map((m) => S.slice(0, m.index).split('\n').length);
+    if (at.length) bad.push(`${label} at line(s) ${at.join(',')}`);
+}
+/* The preference must reach both cache doors, and the body build must be told the
+   effort rather than a boolean. */
+if (!/self\.cache\.get\(q, lang, reasoning_expected\(/.test(S)) bad.push('cache read ignores the effort');
+if (!/self\.cache\.put\(cached_query, cached_lang, text, finish_reason,\s*\n\s*thinking_expected\)/.test(S)) bad.push('cache write ignores the effort');
+if (!/reasoning_request_body\(self\.extra_body, thinking_effort\)/.test(S)) bad.push('body build not effort-driven');
 /* The client indexes the same pair the emitter yields. Built here by
    concatenation so the literal stays out of this file's own text. */
 const TH_O = "<" + "think" + ">", TH_C = "<" + "/think" + ">";
@@ -128,15 +147,16 @@ if (!S.includes('substring(openIdx + ' + TH_O.length + ')'))
     bad.push('client open-marker offset is not ' + TH_O.length);
 if (!S.includes('substring(closeIdx + ' + TH_C.length + ')'))
     bad.push('client close-marker offset is not ' + TH_C.length);
-if (!/self\.cache\.get\(q, lang, resolve_thinking\(/.test(S)) bad.push('cache read ignores the toggle');
-if (!/self\.cache\.put\(cached_query, cached_lang, text, finish_reason,\s*\n\s*show_reasoning\)/.test(S)) bad.push('cache write ignores the toggle');
 if (/[^\s]\/\*[^\s]/.test(S.match(/^\s{20}.*$/gm).join('\n'))) bad.push('JS comment leaked into python body');
 const banner = S.indexOf('# Server-side answer cache');
 const tc = S.indexOf('if typing.TYPE_CHECKING:');
-for (const f of ['def resolve_thinking(', 'def strip_reasoning_spans(', 'def reasoning_request_body(',
-                 // cache_block.put() calls it, and the host cache tests exec this
-                 // region into a bare namespace, so it has to live inside it.
-                 'def reasoning_is_storable(']) {
+/* Every helper here must land inside the region the host tests exec into a bare
+   namespace: cache_block.put() calls reasoning_is_storable(), and the effort
+   functions are exercised without booting SearXNG. */
+for (const f of ['def resolve_thinking_effort(', 'def reasoning_expected(',
+                 'def strip_reasoning_spans(', 'def reasoning_is_storable(',
+                 'def reasoning_request_body(',
+                 'THINKING_EFFORTS = (', 'REASONING_SUPPRESSION_KEYS = ']) {
     const i = S.indexOf(f);
     if (!(i > banner && i < tc)) bad.push(f + ' outside the host-test region');
 }

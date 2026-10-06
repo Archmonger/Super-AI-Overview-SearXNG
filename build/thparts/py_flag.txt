@@ -1,51 +1,128 @@
-# Reasoning visibility (2026-10-04).
+# The thinking model (2026-10-05).
 #
-# The deployment disables upstream reasoning with
+# There is ONE knob: LLM_THINKING_EFFORT. An earlier build had a second one,
+# LLM_SHOW_REASONING, which conflated "ask the model to think" with "draw the
+# thinking", and a short-lived LLM_SHOW_THINKING_CONTENT that only hid the text.
+# Two valves for one behaviour let a request be told to think and forbidden from
+# showing it in the same breath; effort=none does the disabling, and with nothing
+# emitted there is no second decision left to make.
+#
+# Why disabling stays the default: reasoning tokens are billed out of the SAME
+# LLM_MAX_RESPONSE_TOKENS budget as the answer, so enabling thinking measurably
+# shrank answers (3.2-3.8k chars down to 0.4-2.2k in A/B against the live router)
+# and a truncated answer ends finish_reason=length, which the cache refuses to
+# store. The deployment therefore keeps
 #   LLM_EXTRA_BODY={"chat_template_kwargs":{"enable_thinking":false},
 #                   "reasoning_effort":"none"}
-# which is the right default: reasoning tokens are billed out of the SAME
-# LLM_MAX_RESPONSE_TOKENS budget as the answer, so enabling thinking measurably
-# shrank answers (3.2-3.8k chars down to 0.4-2.2k in A/B against the live
-# router) and a truncated answer ends finish_reason=length, which the cache
-# refuses to store. So thinking stays off unless a deployment explicitly asks
-# for it.
-#
-# But the plugin's own reasoning UI can only render when the upstream actually
-# sends reasoning_content, so a blanket disable also makes that UI dead code.
-# LLM_SHOW_REASONING=true strips just those two suppression keys, which makes
-# the region reachable per-deployment without anyone having to hand-edit a
-# JSON blob and accidentally drop an unrelated key while doing it.
+# and effort "unset" leaves that alone. A visitor picking low/medium/high strips
+# these keys per request, which makes the reasoning region reachable without
+# anyone hand-editing a JSON blob and accidentally dropping an unrelated key.
+
+#: The five values the effort control accepts, in the order the dropdown lists
+#: them. One list at module scope so the parse, the dropdown, the cache gate and
+#: the tests all read the same values -- the class of bug where a UI offers an
+#: option the server silently rejects, or accepts one the UI never shows.
+#:
+#:   none   -- explicitly stop the model thinking, by applying the suppression
+#:             keys below. This is now the only way to disable thinking.
+#:   unset  -- add nothing. The operator's LLM_EXTRA_BODY decides, which is also
+#:             how a route with no notion of effort is left alone. The default.
+#:   low/medium/high -- forward to the upstream under its documented key names.
+#:
+#: "unset" is a real value rather than an absence: with a dropdown, "the operator
+#: configured nothing" and "the visitor cleared the choice" have to be
+#: distinguishable, or the control cannot show its own current state.
+THINKING_EFFORTS = ('none', 'unset', 'low', 'medium', 'high')
+THINKING_EFFORT_DEFAULT = 'unset'
+
+#: Which keys count as "the upstream has been told not to think". Two functions
+#: must agree on exactly this set, so it is named once: reasoning_request_body()
+#: removes them on the way out, and nothing else is allowed to guess at it.
 REASONING_SUPPRESSION_KEYS = ("reasoning_effort",)
 REASONING_SUPPRESSION_NESTED = ("enable_thinking",)
 
 
-def strip_reasoning_suppression(extra_body, show_reasoning):
-    """Return the extra_body to send upstream for this request.
+def _detached_body(body):
+    """Return ``body`` with its one nested mapping copied too.
 
-    With ``show_reasoning`` false the body is returned unchanged, so the
-    existing behaviour (and every other key the operator put in
-    ``LLM_EXTRA_BODY``) is untouched.
+    A shallow ``dict(extra_body)`` is not enough here. ``chat_template_kwargs``
+    would still alias the plugin-wide ``self.extra_body``, and the result is fed
+    straight into the request body that the tool loop then writes into -- so a
+    single ``body["chat_template_kwargs"][...]=`` on one request would change the
+    payload of every later request, whatever those visitors asked for.
 
-    With it true, the reasoning-suppression keys are removed:
-      * ``reasoning_effort`` at the top level, and
-      * ``enable_thinking`` inside ``chat_template_kwargs``.
-
-    ``chat_template_kwargs`` is deleted entirely once empty -- sending an empty
-    object makes some routers re-apply a template default, which is the opposite
-    of what was asked for. The input mapping is never mutated: this runs per
-    request on a shared plugin instance, so mutating ``self.extra_body`` would
-    leak the change into every later request regardless of the flag.
+    Only that key needs its own copy: it is the only nested mapping the plugin
+    itself ever reads or writes. Everything else is passed to ``json.dumps`` and
+    never touched, so copying it would be ceremony.
     """
-    if not show_reasoning or not isinstance(extra_body, dict) or not extra_body:
-        return extra_body if isinstance(extra_body, dict) else {}
-    body = {k: v for k, v in extra_body.items() if k not in REASONING_SUPPRESSION_KEYS}
-    tpl = body.get("chat_template_kwargs")
+    tpl = body.get('chat_template_kwargs')
     if isinstance(tpl, dict):
-        kept = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
-        if kept:
-            body["chat_template_kwargs"] = kept
-        else:
-            body.pop("chat_template_kwargs", None)
+        body = dict(body)
+        body['chat_template_kwargs'] = dict(tpl)
     return body
 
 
+def reasoning_request_body(extra_body, effort):
+    """Return the extra_body to send upstream for one request.
+
+    ``effort`` is one of THINKING_EFFORTS and drives the thinking knobs:
+
+      * ``unset``  -> the operator's body, unchanged. Nothing is added and
+        nothing is removed, so a route with no concept of effort is left exactly
+        as configured. This is the default.
+      * ``none``   -> suppression applied: ``reasoning_effort='none'`` and
+        ``chat_template_kwargs.enable_thinking=False``. This is now the only way
+        to turn thinking off.
+      * ``low``/``medium``/``high`` -> suppression removed and the effort
+        forwarded under both spellings the ecosystems use, since vLLM-family
+        routers read a top-level ``reasoning_effort`` while chat-template routers
+        read ``enable_thinking`` inside ``chat_template_kwargs``.
+
+    An empty ``chat_template_kwargs`` is dropped rather than sent on the ``none``
+    path, because some routers re-apply a template default when they see an empty
+    object.
+
+    Neither the caller's mapping nor anything reachable from it is mutated or
+    returned by reference: this runs per request against the shared plugin
+    instance, so a returned alias would let one visitor's edit land on every later
+    request regardless of their own setting. See _detached_body.
+    """
+    if not isinstance(extra_body, dict):
+        extra_body = {}
+
+    # Only the five known values are acted on. Anything else -- a value from a
+    # future vocabulary, or a caller that skipped resolve_thinking_effort -- is
+    # treated as "unset" rather than forwarded: sending reasoning_effort="med" to
+    # a strict router is a 400, and a 400 on the answer path is a worse failure
+    # than not thinking. Every production caller validates first; this is the
+    # belt to that brace, and it is the direction that fails safely.
+    if effort not in THINKING_EFFORTS or effort == 'unset':
+        return _detached_body(extra_body)
+
+    if effort == 'none':
+        # Copy first, then apply suppression without disturbing unrelated keys.
+        body = dict(extra_body)
+        for key in REASONING_SUPPRESSION_KEYS:
+            body[key] = 'none'
+        tpl = body.get('chat_template_kwargs')
+        if isinstance(tpl, dict):
+            merged = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
+            merged['enable_thinking'] = False
+            body['chat_template_kwargs'] = merged
+        else:
+            # A non-dict value here is operator-supplied and none of our business.
+            if not isinstance(tpl, str):
+                body['chat_template_kwargs'] = {'enable_thinking': False}
+        return body
+
+    # An explicit effort: clear any suppression the operator left in place, or
+    # the request would ask for thinking and forbid it in the same breath.
+    body = {k: v for k, v in extra_body.items() if k not in REASONING_SUPPRESSION_KEYS}
+    body['reasoning_effort'] = effort
+    tpl = body.get('chat_template_kwargs')
+    merged = {}
+    if isinstance(tpl, dict):
+        merged = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
+    merged['enable_thinking'] = True
+    body['chat_template_kwargs'] = merged
+    return body

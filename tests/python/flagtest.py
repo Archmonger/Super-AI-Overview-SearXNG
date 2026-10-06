@@ -1,18 +1,23 @@
-"""Host test for reasoning_request_body -- the request body behind the toggle.
+"""Host test for the thinking effort model: the request body and the vocabulary.
 
 Run against a copy of the plugin:
 
     python3 flagtest.py <path-to-ai_answers.py> [path-to-ai-answers.env]
 
-Why this file was rewritten rather than left alone: it tested
-strip_reasoning_suppression(), which the shipped code never called. Its 22
-assertions stayed green the whole time the live path went untested, and the dead
-function could only ever *enable* -- returning the body untouched when thinking
-was off -- so the one behaviour the toggle actually needs, actively forcing
-suppression, had no coverage at all.
+Why this file keeps being rewritten rather than extended: it is the only thing
+standing between a change to the thinking knobs and a silent production
+regression. It began as a test of strip_reasoning_suppression(), which had no
+callers -- 22 green assertions certifying a function nothing ran. It then tested
+the boolean reasoning_request_body(), and the effort refactor makes every one of
+those cases wrong, because there is no longer a boolean to pass.
 
-The cache block region is extracted by line anchors so the real shipped function
-is exercised, not a transcription of it.
+What is asserted here is the MAPPING, exhaustively: five efforts, and for each one
+exactly which keys appear in the upstream body. The env-driven default lives in
+_load_config and is checked in-container by thinktest.py, which can boot the
+plugin; this file execs the module region and so covers the pure functions.
+
+The cache block region is extracted by line anchors so the real shipped functions
+are exercised, not a transcription of them.
 """
 import hashlib
 import os
@@ -43,21 +48,74 @@ class _Log:
         pass
 
 
-# Same namespace the cache test injects, so the block execs identically.
-# re is in the plugin's real module scope, and the toggle helpers compile a
-# pattern at module level, so the stub namespace has to carry it too.
+# Same namespace the cache test injects, so the block execs identically. re is in
+# the plugin's real module scope and the scrubber compiles a pattern there.
 ns = {"typing": typing, "json": json, "re": re, "logger": _Log(), "PLUGIN_NAME": "TEST",
       "sqlite3": sqlite3, "time": time, "hashlib": hashlib, "threading": threading,
       "CACHE_TTL_DAYS_DEFAULT": 3, "CACHE_MAX_ROWS_DEFAULT": 5000,
-      "ERROR_MARKER": "⚠️"}
+      "ERROR_MARKER": "\u26a0\ufe0f"}
 exec(compile("\n".join(lines[start:end]), "<blk>", "exec"), ns)
-build = ns["reasoning_request_body"]
+
+
+MISSING = '<<absent>>'
+
+
+def need(name):
+    """Fetch a required helper, or a sentinel that makes every assertion on it fail.
+
+    This file is also aimed at older artifacts as an A/B control. Letting the
+    module-level lookup raise means the control dies before it can print a single
+    verdict, and a run with no verdict is worse than a run with fifty failures:
+    `grep -c FAIL` on a traceback reads as zero failures, which looks like the
+    assertions have no teeth when the opposite is true.
+    """
+    return ns.get(name, MISSING)
+
+
+_raw_build = need("reasoning_request_body")
+_raw_expected = need("reasoning_expected")
+_raw_resolve = need("resolve_thinking_effort")
+
+
+# Thin dispatchers so every call site stays readable while an absent helper turns
+# into a failed assertion rather than a TypeError that ends the run.
+def build(extra_body, effort):
+    return call(_raw_build, extra_body, effort)
+
+
+def expected(effort):
+    return call(_raw_expected, effort)
+
+
+def resolve(cookie_value, default):
+    return call(_raw_resolve, cookie_value, default)
+
+
+EFFORTS = ns.get("THINKING_EFFORTS", ())
+DEFAULT = ns.get("THINKING_EFFORT_DEFAULT", MISSING)
+if EFFORTS == MISSING:
+    EFFORTS = ()
+
+
+def call(fn, *a, **k):
+    """Invoke a helper that may be absent, failing the assertion instead of the run."""
+    if fn is MISSING:
+        return MISSING
+    try:
+        return fn(*a, **k)
+    except Exception as exc:
+        return '<<raised %s>>' % type(exc).__name__
+
+
+def is_absent(v):
+    return isinstance(v, str) and (v == MISSING or v.startswith('<<'))
 
 # Prove behaviour against what a deployment actually configures, not a
-# transcription of it. The extra_body comes from the environment, or from an
-# env-file passed as the second argument, so this still exercises the real JSON
-# a gateway is sent. It refuses to run against an empty body: asserting that
-# stripping keys nobody sent works would be a vacuous pass.
+# transcription of it. The suppression keys come from the environment, or from an
+# env-file passed as the second argument, so the mapping is tested against the
+# real JSON a gateway is sent. It refuses to run against a body with nothing to
+# suppress: stripping keys nobody sent would pass every assertion while proving
+# nothing.
 def _resolve_extra_body(argv):
     if len(argv) > 2:
         raw = re.search(r"^LLM_EXTRA_BODY=(.*)$", open(argv[2]).read(), re.M)
@@ -74,101 +132,143 @@ def _resolve_extra_body(argv):
 REAL = _resolve_extra_body(sys.argv)
 print("REAL LLM_EXTRA_BODY keys:", list(REAL.keys()))
 assert REAL, "meaningless against an empty extra_body"
+assert "reasoning_effort" in REAL or "enable_thinking" in str(REAL), \
+    "the configured extra_body suppresses nothing, so the effort mapping cannot be tested"
 
 passes = 0
 fails = []
 
 
-def global_pass(c):
+def ck(name, cond, extra=''):
     global passes
-    if c:
+    detail = ('  :: ' + str(extra)[:200]) if (not cond and extra != '') else ''
+    print(('  PASS ' if cond else '  FAIL ') + name + detail)
+    if cond:
         passes += 1
-
-
-def ck(name, cond):
-    """Label first, like unit.py and thinktest.py; this file used to invert it."""
-    print(('  PASS ' if cond else '  FAIL ') + name)
-    global_pass(cond)
-    if not cond:
+    else:
         fails.append(name)
 
 
 snapshot = json.dumps(REAL, sort_keys=True)
 
-print("--- toggle ON: ask for reasoning ---")
-on = build(REAL, True)
-ck("reasoning_effort stripped", "reasoning_effort" not in on)
-ck("enable_thinking stripped", "enable_thinking" not in on.get("chat_template_kwargs", {}))
-ck("empty chat_template_kwargs dropped entirely", "chat_template_kwargs" not in on)
-ck("INPUT NEVER MUTATED (shared instance, per-request call)",
-   json.dumps(REAL, sort_keys=True) == snapshot)
-ck("caller still sees enable_thinking after the call",
-   REAL["chat_template_kwargs"]["enable_thinking"] is False)
-ck("the on path actually changes something",
-   json.dumps(REAL, sort_keys=True) != json.dumps(on, sort_keys=True))
 
-print("--- toggle OFF: suppression is FORCED, not merely left alone ---")
-# This is the direction the dead helper could not express. An upstream that
-# thinks by default has to be told not to, or the toggle is one-way.
-forced = build({}, False)
-ck("an unsuppressed body gains reasoning_effort", forced.get("reasoning_effort") == "none")
-ck("an unsuppressed body gains enable_thinking=False",
-   forced.get("chat_template_kwargs") == {"enable_thinking": False})
-ck("an already-suppressed real body is stable", build(REAL, False) == REAL)
-override = {"reasoning_effort": "high",
-            "chat_template_kwargs": {"enable_thinking": True, "do_sample": True}}
-off = build(override, False)
-ck("a route that thinks by default is overridden",
-   off["reasoning_effort"] == "none" and off["chat_template_kwargs"]["enable_thinking"] is False)
-ck("unrelated template keys survive the override",
-   off["chat_template_kwargs"].get("do_sample") is True)
-override_snapshot = json.dumps(override, sort_keys=True)
-build(override, False)
-ck("no mutation on the off path either", json.dumps(override, sort_keys=True) == override_snapshot)
-ck("the two directions genuinely differ", build(REAL, True) != build(REAL, False))
+def tpl_of(b):
+    v = b.get("chat_template_kwargs")
+    return v if isinstance(v, dict) else {}
 
-print("--- unrelated keys survive ---")
+
+print("--- the vocabulary itself ---")
+ck("the five efforts are exactly none/unset/low/medium/high",
+   list(EFFORTS) == ["none", "unset", "low", "medium", "high"], EFFORTS)
+ck("the default is unset", DEFAULT == "unset", DEFAULT)
+ck("every effort maps to a body without raising",
+   all(isinstance(build(REAL, e), dict) for e in EFFORTS))
+ck("an effort outside the vocabulary is treated as the default",
+   build(REAL, "bogus") == build(REAL, DEFAULT), build(REAL, "bogus"))
+
+print("--- unset: hands the operator's body over untouched ---")
+unset = build(REAL, "unset")
+ck("unset keeps the suppression keys",
+   unset.get("reasoning_effort") == REAL.get("reasoning_effort")
+   and tpl_of(unset).get("enable_thinking") == tpl_of(REAL).get("enable_thinking"), unset)
+ck("unset is identical to the configured body", unset == REAL, unset)
+ck("unset on an empty body stays empty", build({}, "unset") == {})
+ck("unset does not invent a reasoning_effort", "reasoning_effort" not in build({}, "unset"))
+
+print("--- none: the only way to stop thinking ---")
+none_body = build({}, "none")
+ck("none forces reasoning_effort=none", none_body.get("reasoning_effort") == "none", none_body)
+ck("none forces enable_thinking=False", tpl_of(none_body).get("enable_thinking") is False, none_body)
+forced = build({"reasoning_effort": "high",
+                "chat_template_kwargs": {"enable_thinking": True, "do_sample": True}}, "none")
+ck("none overrides a route that thinks by default",
+   forced.get("reasoning_effort") == "none"
+   and forced["chat_template_kwargs"]["enable_thinking"] is False, forced)
+ck("none keeps unrelated template keys", forced["chat_template_kwargs"].get("do_sample") is True)
+ck("none on the real body is stable", build(REAL, "none") == REAL, build(REAL, "none"))
+
+print("--- low/medium/high: ask for thinking and forward the level ---")
+for lvl in ("low", "medium", "high"):
+    b = build(REAL, lvl)
+    ck("%s sets reasoning_effort=%s" % (lvl, lvl), b.get("reasoning_effort") == lvl, b)
+    ck("%s strips the operator's suppression" % lvl, tpl_of(b).get("enable_thinking") is not False, b)
+    ck("%s asks for thinking in the chat-template dialect too" % lvl,
+       tpl_of(b).get("enable_thinking") is True, b)
+    ck("%s keeps unrelated keys" % lvl,
+       all(k in b for k in REAL if k not in ("reasoning_effort", "chat_template_kwargs")), b)
+    ck("%s is not the same body as none" % lvl, build(REAL, lvl) != build(REAL, "none"))
+ck("the three levels are mutually distinct",
+   len({json.dumps(build(REAL, l), sort_keys=True) for l in ("low", "medium", "high")}) == 3)
+ck("an explicit effort differs from unset on the real body",
+   build(REAL, "low") != build(REAL, "unset"), (build(REAL, "low"), build(REAL, "unset")))
+ck("no effort ever leaves the operator body mutated", json.dumps(REAL, sort_keys=True) == snapshot)
+
+# The returned mapping must be the caller's to own. The route does
+# body.update(reasoning_request_body(...)), so a returned reference into the
+# shared extra_body would let one request's edits land on every later one --
+# the same class of leak as mutating the input, and invisible unless the
+# result is written through.
+for e in EFFORTS:
+    b = build(REAL, e)
+    ck("%s: the returned body is not the operator's own mapping" % e, b is not REAL)
+    ck("%s: the nested template dict is not shared with the operator body" % e,
+       not isinstance(REAL.get("chat_template_kwargs"), dict)
+       or b.get("chat_template_kwargs") is not REAL.get("chat_template_kwargs"))
+    b["polluted_top"] = True
+    if isinstance(b.get("chat_template_kwargs"), dict):
+        b["chat_template_kwargs"]["polluted_nested"] = True
+    ck("%s: writing through does not reach the operator body" % e,
+       json.dumps(REAL, sort_keys=True) == snapshot, list(REAL.keys()))
+
+print("--- which answers may take part in the shared cache ---")
+# reasoning_expected(effort) means "this visitor asked the model to think", and is
+# fed to cache.get/put as the `thinking` argument, where True means REFUSE the
+# store. So cacheable == not expected -- two negations that are easy to get
+# backwards (this test had them inverted on first draft), hence asserting the
+# predicate and the cache consequence separately for every value.
+for e in EFFORTS + ("bogus",):
+    asked = expected(e)
+    ck("%s: asked=%s means cacheable=%s" % (e, asked, not asked),
+       isinstance(asked, bool) and asked == (e in ("low", "medium", "high")))
+ck("the default configuration never disables caching",
+   expected(DEFAULT) is False, "if unset meant thinking, every answer would bypass the store")
+ck("only an explicit effort bypasses the store",
+   [e for e in EFFORTS if expected(e)] == ["low", "medium", "high"],
+   [e for e in EFFORTS if expected(e)])
+
+print("--- cookie resolution ---")
+ck("a known cookie wins over the default", resolve("high", "none") == "high")
+ck("the default is used when there is no cookie", resolve(None, "medium") == "medium")
+ck("a stale on/off cookie from an older build falls back to the default",
+   resolve("on", "unset") == "unset" and resolve("off", "low") == "low")
+ck("case and padding are tolerated", resolve("  HIGH ", "none") == "high")
+ck("a cookie cannot smuggle in an unknown value", resolve("ultra", "low") == "low")
+ck("a broken deployment default cannot yield an unknown effort",
+   resolve(None, "nonsense") == DEFAULT, resolve(None, "nonsense"))
+
+print("--- unrelated keys and hostile inputs ---")
 mixed = {"reasoning_effort": "none",
          "chat_template_kwargs": {"enable_thinking": False, "do_sample": True},
          "top_p": 0.9, "stop": ["\n\n"], "response_format": {"type": "json_object"}}
-m2 = build(mixed, True)
+m2 = build(mixed, "high")
 ck("top_p kept", m2.get("top_p") == 0.9)
 ck("stop kept", m2.get("stop") == ["\n\n"])
 ck("nested non-template dict kept", m2.get("response_format") == {"type": "json_object"})
-ck("sibling template key kept (no empty-object delete)",
-   m2.get("chat_template_kwargs") == {"do_sample": True})
-ck("both targets gone",
-   "reasoning_effort" not in m2 and "enable_thinking" not in m2.get("chat_template_kwargs", {}))
-
-print("--- hostile / degenerate inputs ---")
-ck("None -> {} on the on path", build(None, True) == {})
-ck("None still gets suppression on the off path",
-   build(None, False) == {"reasoning_effort": "none",
-                          "chat_template_kwargs": {"enable_thinking": False}})
-ck("list -> {} on the on path", build([], True) == {})
-ck("str -> {} on the on path", build("nope", True) == {})
-ck("empty dict -> {}", build({}, True) == {})
-ck("non-dict chat_template_kwargs left alone, not crashed on",
-   build({"chat_template_kwargs": "notadict"}, True) == {"chat_template_kwargs": "notadict"})
-ck("only key stripped -> {} with no KeyError", build({"reasoning_effort": "none"}, True) == {})
+ck("sibling template key kept",
+   m2.get("chat_template_kwargs") == {"do_sample": True, "enable_thinking": True},
+   m2.get("chat_template_kwargs"))
+ck("None -> {} without raising", build(None, "unset") == {} and isinstance(build(None, "none"), dict))
+ck("list -> {} on the unset path", build([], "unset") == {})
+ck("str -> {} on the unset path", build("nope", "unset") == {})
+ck("non-dict chat_template_kwargs is not crashed on",
+   isinstance(build({"chat_template_kwargs": "notadict"}, "high"), dict))
+ck("a string chat_template_kwargs survives the none path untouched",
+   build({"chat_template_kwargs": "raw"}, "none").get("chat_template_kwargs") == "raw")
 ck("key match is case-sensitive (no accidental removal)",
-   build({"REASONING_EFFORT": "x"}, True) == {"REASONING_EFFORT": "x"})
-ck("off path keeps a string chat_template_kwargs alone",
-   build({"chat_template_kwargs": "raw"}, False).get("chat_template_kwargs") == "raw")
-
-# The whole point of the toggle: with it on, the request body the plugin sends
-# must not suppress reasoning; with it off, it must.
-print("--- end-to-end body shape ---")
-body = {"model": "default", "stream": True, "max_tokens": 8192}
-body.update(build(REAL, True))
-ck("built body contains no reasoning-suppression key",
-   "reasoning_effort" not in body
-   and not any("enable_thinking" in v for v in body.values() if isinstance(v, dict)))
-body_off = {"model": "default", "stream": True}
-body_off.update(build(REAL, False))
-ck("toggle off still suppresses (default unchanged)",
-   body_off.get("reasoning_effort") == "none"
-   and body_off["chat_template_kwargs"]["enable_thinking"] is False)
+   build({"REASONING_EFFORT": "x"}, "none") == {"REASONING_EFFORT": "x",
+                                                "reasoning_effort": "none",
+                                                "chat_template_kwargs": {"enable_thinking": False}},
+   build({"REASONING_EFFORT": "x"}, "none"))
 
 print("\nPASS %d  FAIL %d" % (passes, len(fails)))
 sys.exit(1 if fails else 0)

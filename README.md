@@ -33,7 +33,7 @@ LLM_PROVIDER=openai
 LLM_URL=https://your-gateway/v1/chat/completions
 LLM_MODEL=your-model
 LLM_KEY=***
-LLM_MAX_RESPONSE_TOKENS=8192
+LLM_MAX_RESPONSE_TOKENS=8096
 ```
 
 Recreate the container (`docker compose up -d --force-recreate searxng`). The
@@ -115,36 +115,48 @@ for the full reference with defaults and interactions.
 | `LLM_URL` | preset | Full chat-completions URL |
 | `LLM_MODEL` | preset | Model name |
 | `LLM_KEY` | `""` | Gateway key (sent as `Authorization: Bearer`; `api-key` header for Azure) |
-| `LLM_MAX_RESPONSE_TOKENS` | `500` | Cap on **one generated response** (upstream `max_tokens`). Not a context window |
-| `LLM_TEMPERATURE` | `0.2` | Sampling temperature |
-| `LLM_SYSTEM_PROMPT` | built-in | Answer instructions |
-| `LLM_EXTRA_BODY` | `""` | JSON merged into every request body |
-| `LLM_INTERACTIVE` | `true` | Follow-up composer, copy button, expand controls |
+| `LLM_MAX_RESPONSE_TOKENS` | `8096` | Cap on **one generated response** (upstream `max_tokens`). Not a context window, and the only token valve there is |
+| `LLM_TEMPERATURE` | `1.0` | Sampling temperature |
+| `LLM_EXTRA_BODY` | `{}` | JSON merged into every request body |
 | `LLM_QUESTION_MARK_REQUIRED` | `false` | Only answer questions |
 | `LLM_HIDE_NATIVE_ANSWERS` | `true` | Hide SearXNG's own answer box |
 | `LLM_COLLAPSED` | `true` | Start the card collapsed |
 | `LLM_TABS` | `general,science,it,news` | Tabs the card appears on |
-| `LLM_CONTEXT_DEEP_COUNT` | `5` | Results rendered in full |
-| `LLM_CONTEXT_SHALLOW_COUNT` | `15` | Results rendered briefly |
-| `LLM_SHOW_REASONING` | `false` | Render upstream reasoning (OpenAI-compatible only) |
-| `LLM_REASONING_MAX_TOKENS` | `0` | Extra budget added to the response cap for reasoning |
+| `LLM_MAX_RESULTS_IN_CONTEXT` | `30` | Search results put into the prompt, in full |
+| `LLM_THINKING_EFFORT` | `unset` | How much the model may reason: `none`, `unset`, `low`, `medium`, `high` |
 | `LLM_CACHE_ENABLED` | `true` | Server-side answer cache |
 | `LLM_CACHE_TTL_DAYS` | `3` | Entry lifetime |
-| `LLM_CACHE_MAX_ROWS` | `5000` | Row cap, so an unattended instance cannot grow the file forever |
+| `LLM_CACHE_MAX` | `5000` | Row cap, so an unattended instance cannot grow the file forever |
 | `LLM_CACHE_DIR` | data path | Override the cache directory |
-| `LLM_OLLAMA_UNLOAD_AFTER` | `false` | Ask Ollama to unload the model when a stream ends |
-| `LLM_SELF_WEB_SEARCH_TOOL` | `false` | Let the model search this instance via native tool calling |
+| `LLM_SELF_WEB_SEARCH_TOOL` | `true` | Let the model search this instance via native tool calling |
 | `LLM_MAX_CONSECUTIVE_TOOL_CALLS` | `2` | Searches one answer may execute (clamped 1-6) |
 
-Two interactions worth knowing before you tune anything:
+Three interactions worth knowing before you tune anything:
 
-- **Reasoning is billed out of `LLM_MAX_RESPONSE_TOKENS`.** With thinking on,
-  reasoning competes with the answer for the same budget. Measured against a live
-  router, enabling it dropped answer length from ~3.5k characters to as low as
-  0.4k, and a truncated answer ends `finish_reason=length` -- which the cache then
-  refuses to store, so you pay for the truncation on every reload.
-- `LLM_SHOW_REASONING` only affects OpenAI-compatible endpoints. Gemini's
-  streaming envelope is a different shape and is deliberately not claimed.
+- **Reasoning is billed out of `LLM_MAX_RESPONSE_TOKENS`, which is why that
+  default is generous.** There is no second knob adding headroom back: thinking
+  competes with the answer for the same budget. Measured against a live router,
+  enabling it dropped answer length from ~3.5k characters to as low as 0.4k, and a
+  truncated answer ends `finish_reason=length` -- which the cache then refuses to
+  store, so you pay for the truncation on every reload.
+- **`LLM_THINKING_EFFORT` is the only thinking valve.** `none` sends
+  `reasoning_effort=none` plus `chat_template_kwargs.enable_thinking=false`;
+  `low`/`medium`/`high` strip those keys and forward the level under both spellings
+  routers use; `unset` touches nothing, leaving `LLM_EXTRA_BODY` in charge. Visitors
+  can override it per browser from the preferences page, which is why an answer
+  generated at an explicit level is never written to the shared cache -- one
+  visitor's chain of thought must not be replayed into another's answer.
+- Thinking is only claimed for OpenAI-compatible endpoints. Gemini's streaming
+  envelope is a different shape and is deliberately not covered.
+
+Removed, with no replacement: `LLM_SYSTEM_PROMPT` (the prompt is a constant in the
+source now, where a diff can show who changed the answer style and when),
+`LLM_INTERACTIVE` (interactive mode is simply on), `LLM_OLLAMA_UNLOAD_AFTER` (off
+in every deployment), `LLM_REASONING_MAX_TOKENS`, `LLM_SHOW_REASONING`, and
+`LLM_CONTEXT_SHALLOW_COUNT` (there is one context tier now). Renamed:
+`LLM_CONTEXT_DEEP_COUNT` to `LLM_MAX_RESULTS_IN_CONTEXT`, and `LLM_CACHE_MAX_ROWS`
+to `LLM_CACHE_MAX`. A removed or renamed-away variable is inert -- nothing warns,
+so re-check your env file after upgrading.
 
 ## Build
 

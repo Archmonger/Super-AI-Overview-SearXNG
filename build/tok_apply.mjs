@@ -33,29 +33,39 @@ const start = at - 1;
 const end = at + 3;
 if (!lines[end].includes('self.max_tokens = 500')) { console.log('FAIL: except body not here: ' + JSON.stringify(lines[end])); process.exit(1); }
 
-/* Same shape as the LLM_REASONING_MAX_TOKENS parse directly below: one getenv
-   with a default inside try/except. Mirroring the neighbour is what keeps the
-   two budget flags obviously alike to whoever reads this next. */
+/* Same shape as the neighbouring numeric parses: one getenv with a default
+   inside try/except, and the default named at module scope so the parse, the
+   warning and the startup log cannot drift apart.
+
+   The old comment here pointed at an "LLM_REASONING_MAX_TOKENS parse directly
+   below" that no longer exists: reasoning is billed out of this single budget,
+   which is the whole reason the default is generous. */
 const NEW = [
     '# LLM_MAX_RESPONSE_TOKENS caps one generated response -- it becomes',
     '# the upstream max_tokens field -- and is NOT the model context window.',
-    '# Reasoning is billed out of the same budget and is added back',
-    '# separately at the request site; see the note above the reasoning',
-    '# helpers for the measured effect of getting that wrong.',
-    "try:",
-    "    self.max_tokens = max(1, int(os.getenv('LLM_MAX_RESPONSE_TOKENS', 500)))",
+    '# It is the only token valve there is: reasoning is billed out of this same',
+    '# budget, so turning thinking on shrinks the answer. That is why the default',
+    '# is high and why there is no second knob adding headroom back -- one number',
+    '# to reason about, measured effect documented above the reasoning helpers.',
+    'try:',
+    "    self.max_tokens = max(1, int(os.getenv('LLM_MAX_RESPONSE_TOKENS', MAX_RESPONSE_TOKENS_DEFAULT)))",
     'except ValueError:',
-    '    logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_RESPONSE_TOKENS value. Enforcing default (500).")',
-    '    self.max_tokens = 500',
+    '    logger.warning(f"{PLUGIN_NAME}: Invalid LLM_MAX_RESPONSE_TOKENS value. Enforcing default ({MAX_RESPONSE_TOKENS_DEFAULT}).")',
+    '    self.max_tokens = MAX_RESPONSE_TOKENS_DEFAULT',
 ].map((l) => (l ? '        ' + l : l));
 
 lines.splice(start, end - start + 1, ...NEW);
 S = lines.join('\n');
 console.log('ok env/rename (replaced lines ' + (start + 1) + '-' + (end + 1) + ')');
 
-/* The startup summary names the flag the operator should recognise. */
+/* The startup summary names the flag the operator should recognise.
+
+   The thinking effort rides along here because this layer owns the log line:
+   th_apply3/4 run earlier and would break the anchor below if they rewrote it
+   first. self.thinking_effort is guaranteed by th_apply3, which runs before this
+   one, and the post-check asserts it rather than trusting the order. */
 sub('f"max_tokens={self.max_tokens}"',
-    'f"max_response_tokens={self.max_tokens}"', 'log/rename-field');
+    'f"max_response_tokens={self.max_tokens} thinking_effort={self.thinking_effort}"', 'log/rename-field');
 
 fs.writeFileSync(T, S);
 
@@ -66,10 +76,17 @@ const bad = [];
 const stale = [...S.matchAll(/LLM_MAX_TOKENS/g)]
     .map((m) => S.slice(0, m.index).split('\n').length);
 if (stale.length) bad.push('old name survives at line(s) ' + stale.join(','));
-if (!S.includes("os.getenv('LLM_MAX_RESPONSE_TOKENS', 500)")) bad.push('new name not read with the default');
+if (!S.includes("os.getenv('LLM_MAX_RESPONSE_TOKENS', MAX_RESPONSE_TOKENS_DEFAULT)")) bad.push('new name not read with the named default');
 if (/Invalid LLM_MAX_TOKENS value/.test(S)) bad.push('warning still names the old flag');
 if (!/max_response_tokens=/.test(S)) bad.push('startup log not updated');
-if (!/self\.max_tokens = max\(1, int\(os\.getenv\('LLM_MAX_RESPONSE_TOKENS', 500\)\)\)/.test(S)) bad.push('parse shape wrong');
+/* Cross-layer assertion: the log line interpolates this, and a missing attribute
+   would only fail when the plugin is imported in production. */
+if (!/self\.thinking_effort = _effort_raw/.test(S)) bad.push('startup log names an attribute th_apply3 does not define');
+if (!/self\.max_tokens = max\(1, int\(os\.getenv\('LLM_MAX_RESPONSE_TOKENS', MAX_RESPONSE_TOKENS_DEFAULT\)\)\)/.test(S)) bad.push('parse shape wrong');
+/* The default lives at module scope in base.py; if it were inlined here the two
+   could drift, which is exactly the bug the named constant exists to prevent. */
+if (!/^MAX_RESPONSE_TOKENS_DEFAULT = 8096$/m.test(S)) bad.push('8096 default constant missing from module scope');
+if (/,\s*500\)\)/.test(S) && /LLM_MAX_RESPONSE_TOKENS', 500/.test(S)) bad.push('stale inline 500 default in the parse');
 if (/raw_max_response_tokens|is deprecated/.test(S)) bad.push('shim leftovers present');
 console.log(bad.length ? 'POST-CHECK FAIL:\n  ' + bad.join('\n  ') : 'post-checks OK');
 process.exit(bad.length ? 1 : 0);

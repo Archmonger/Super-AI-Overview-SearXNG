@@ -44,11 +44,14 @@ src = lines.join('\n');
 /* ---- 2. configuration ---- */
 const envAnchor = "        self.hide_native_answers = os.getenv('LLM_HIDE_NATIVE_ANSWERS', 'true').lower().strip() in ('true', '1', 'yes', 'on')";
 const configLines = `
-        # Self-directed web search, off by default: it changes what a question
-        # costs (extra completions, extra engine hits against rate-limited
-        # engines) as well as what it returns, so it has to be a deployment
-        # decision rather than a surprise.
-        self.self_web_search = os.getenv('LLM_SELF_WEB_SEARCH_TOOL', 'false').lower().strip() in ('true', '1', 'yes', 'on')
+        # Self-directed web search. ON by default: a search answer that can pull
+        # its own sources is the point of the plugin, and leaving it off meant the
+        # feature existed only where someone remembered to set the variable.
+        # The cost is real and bounded elsewhere -- each search is an extra
+        # completion plus an engine hit, and engines are rate-limited externally --
+        # so LLM_MAX_CONSECUTIVE_TOOL_CALLS and the wall-clock budget below are the
+        # containment, not this flag.
+        self.self_web_search = os.getenv('LLM_SELF_WEB_SEARCH_TOOL', 'true').lower().strip() in ('true', '1', 'yes', 'on')
         try:
             _calls = int(os.getenv('LLM_MAX_CONSECUTIVE_TOOL_CALLS', WEB_SEARCH_MAX_CALLS_DEFAULT))
         except ValueError:
@@ -135,11 +138,15 @@ if (!seg.includes('"role": "system"') || !seg.includes('"role": "user"')) {
 }
 block = block.slice(0, mOpen) + '                        "messages": messages,' + block.slice(mClose + mCloseTag.length);
 
-/* 4c. tools on the request body. */
+/* 4c. tools on the request body. The anchor is the effort-driven body build
+   installed by layer 4: it names thinking_effort, not the old show_reasoning
+   boolean. Anchoring on the wrong name fails the build here rather than shipping
+   a tool loop that never declares its tool -- the silent-zero-bytes failure this
+   project already paid for once. */
 block = mustReplace(
     block,
-    '                    body.update(reasoning_request_body(self.extra_body, show_reasoning))',
-    `                    body.update(reasoning_request_body(self.extra_body, show_reasoning))
+    '                    body.update(reasoning_request_body(self.extra_body, thinking_effort))',
+    `                    body.update(reasoning_request_body(self.extra_body, thinking_effort))
                     if tool_mode:
                         body["tools"] = [WEB_SEARCH_TOOL_SCHEMA]
                         body["tool_choice"] = tool_mode`,

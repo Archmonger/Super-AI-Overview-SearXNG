@@ -47,40 +47,43 @@ and is filled with a placeholder.
 ## Generation
 
 ### `LLM_MAX_RESPONSE_TOKENS`
-Default `500`, floored at 1. **This caps one generated response** -- it becomes
+Default `8096`, floored at 1. **This caps one generated response** -- it becomes
 the upstream `max_tokens` field. It is *not* a context window, and the name is
 deliberate: reading it as "context" leads people to set it far too low and
 silently truncate answers.
 
-Non-numeric input logs a warning and uses 500.
+It is the **only** token valve. There used to be a second one,
+`LLM_REASONING_MAX_TOKENS`, that added headroom back for reasoning; removing it
+means one number to reason about, and it is why this default is high rather than
+the 500 it used to be -- see the interaction note under
+[`LLM_THINKING_EFFORT`](#llm_thinking_effort).
 
-### `LLM_REASONING_MAX_TOKENS`
-Default `0`, floored at 0. Added to `LLM_MAX_RESPONSE_TOKENS` at the request site,
-so reasoning gets its own budget instead of eating the answer's. See the
-interaction note below.
+Non-numeric input logs a warning and uses `8096`.
 
 ### `LLM_TEMPERATURE`
-Default `0.2`. Unparseable falls back to `0.2`.
-
-### `LLM_SYSTEM_PROMPT`
-Default: a built-in instruction set. Leaving it unset is the right choice unless
-you have a specific reason; the built-in already covers citation numbering, which
-is what keeps `[n]` markers resolvable.
+Default `1.0`. Unparseable logs a warning and falls back to `1.0`.
 
 ### `LLM_EXTRA_BODY`
-Default `""`. JSON object merged into every request body. Use it for
+Default `{}`. JSON object merged into every request body. Use it for
 provider-specific knobs the plugin does not model, e.g.
 
 ```
 LLM_EXTRA_BODY={"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"none"}
 ```
 
-Malformed JSON is logged and ignored rather than crashing startup.
+Malformed JSON is logged and ignored rather than crashing startup, and an unset
+variable is treated as `{}` rather than as an empty string to parse.
+
+Note the interaction with `LLM_THINKING_EFFORT`: `unset` leaves this blob exactly
+as you wrote it, while an explicit effort *removes* `reasoning_effort` and
+`enable_thinking` for that one request. Keys you add for other reasons are left
+alone.
 
 ## Interface
 
-### `LLM_INTERACTIVE`
-Default `true`. Adds the follow-up composer, copy button and expand controls.
+The interactive answer surface -- follow-up composer, copy button, expand control
+-- is always on. `LLM_INTERACTIVE` used to switch it off, which left a second
+never-exercised copy of every answer surface shipping to production.
 
 ### `LLM_QUESTION_MARK_REQUIRED`
 Default `false`. When true, the card only answers questions.
@@ -96,46 +99,79 @@ body-level fixed overlay rather than a child of the pill it belongs to.
 ### `LLM_TABS`
 Default `general,science,it,news`. Comma-separated tabs the card renders on.
 
-### `LLM_CONTEXT_DEEP_COUNT` / `LLM_CONTEXT_SHALLOW_COUNT`
-Defaults `5` / `15`. How many results are rendered in full, and how many more are
-rendered briefly, when assembling the context the model is given. Both floored at
-0. Raising them buys coverage and costs prompt tokens; the citation payload grows
-with them too, which is why titles and snippets are capped server-side.
+### `LLM_MAX_RESULTS_IN_CONTEXT`
+Default `30`, floored at 0. How many search results are put into the prompt, in
+full. Raising it buys coverage and costs prompt tokens; the citation payload grows
+with it too, which is why titles and snippets are capped server-side.
 
-## Reasoning
+There used to be two knobs here -- a "deep" count rendered in full and a "shallow"
+count rendered as titles only. The second tier doubled the number of sources the
+model could see with text it could not cite anything from, and answering "how much
+context does this question get?" required adding two numbers together. One tier,
+one number.
 
-### `LLM_SHOW_REASONING`
-Default `false`. Renders upstream `reasoning_content` in the collapsible thinking
-region.
+## Thinking
+
+### `LLM_THINKING_EFFORT`
+Default `unset`. One of:
+
+| Value | Upstream body |
+| --- | --- |
+| `none` | `reasoning_effort="none"` and `chat_template_kwargs.enable_thinking=false` |
+| `unset` | untouched -- `LLM_EXTRA_BODY` is in charge |
+| `low` / `medium` / `high` | suppression keys removed, `reasoning_effort` set to the level, `enable_thinking=true` |
+
+This is the **only** way to disable thinking. `none` applies the suppression keys;
+`unset` deliberately adds nothing, because a route with no concept of effort should
+be left exactly as the operator configured it. Unrecognised values log a warning
+and fall back to `unset`; a value that somehow reaches the request anyway is
+treated as `unset` rather than forwarded, since a strict router answers an unknown
+effort with a 400.
+
+Both spellings are sent because the ecosystems disagree: vLLM-family routers read a
+top-level `reasoning_effort`, chat-template routers read `enable_thinking` inside
+`chat_template_kwargs`.
 
 OpenAI-compatible endpoints only. Under `gemini` this has no effect: the streaming
 envelope differs and support is deliberately not claimed.
 
-Deployments typically disable reasoning at the gateway (`LLM_EXTRA_BODY` above).
-When this flag is on, the plugin strips just those two suppression keys for the
-request rather than asking you to hand-edit the JSON -- a hand-edited blob is how
-unrelated keys get dropped by accident.
+**Visitors can override it.** The preferences page carries a dropdown with these
+five values, defaulting to this variable, stored in a `sxng_ai_thinking` cookie.
+Consequences worth knowing:
 
-**Interaction that bites:** reasoning tokens are billed out of
-`LLM_MAX_RESPONSE_TOKENS`. With thinking enabled and no extra
-`LLM_REASONING_MAX_TOKENS`, answers shrink measurably (measured against a live
-router: ~3.2-3.8k characters down to 0.4-2.2k). A truncated answer ends
-`finish_reason=length`, and the cache refuses to store truncated or error answers,
-so every reload pays the generation again.
+- **An answer generated at an explicit level is never written to the shared
+  cache.** The cache is shared across visitors and the replay path draws text
+  through the markdown renderer, which knows nothing about the reasoning markers --
+  a stored chain of thought would be replayed as literal prose into somebody
+  else's answer. `unset` and `none` stay fully cacheable, so the default
+  configuration is unaffected.
+- **Reasoning is billed out of `LLM_MAX_RESPONSE_TOKENS`.** With thinking on, it
+  competes with the answer for the same budget. Measured against a live router:
+  ~3.2-3.8k characters down to 0.4-2.2k. A truncated answer ends
+  `finish_reason=length`, which the cache also refuses to store, so every reload
+  pays the generation again. This is why the token default is `8096`.
 
-### `LLM_OLLAMA_UNLOAD_AFTER`
-Default `false`. Asks Ollama to unload the model when a stream finishes -- useful
-on a shared GPU, harmful for latency if the card is used repeatedly.
+The answer instructions themselves are a constant in the source
+(`SYSTEM_PROMPT`), not an environment variable. They decide answer quality, so they
+belong where a diff can show who changed them and when; as an env value they lived
+outside review and drifted between hosts.
 
 ## Self-directed web search
 
 Lets the model search this SearXNG instance itself, through native tool calling,
-instead of answering only from the context the page happened to supply. Off by
+instead of answering only from the context the page happened to supply. On by
 default.
 
 ### `LLM_SELF_WEB_SEARCH_TOOL`
-Default `false`. When on, the answer request advertises a single `web_search` tool
+Default `true`. When on, the answer request advertises a single `web_search` tool
 and the plugin executes any call the model makes.
+
+The default is on because a search answer that can pull its own sources is the
+point of the plugin, and requiring a variable meant the feature existed only where
+someone remembered to set it. The cost is real -- each search is an extra
+completion plus a hit on externally rate-limited engines -- but it is bounded by
+`LLM_MAX_CONSECUTIVE_TOOL_CALLS` and a wall-clock budget rather than by this flag,
+so turning it off is not the only way to contain it.
 
 **Native tool calling is required, and asserted rather than assumed.** On the
 first answer of a process, the plugin asks the endpoint to make a tool call. Only
@@ -198,9 +234,16 @@ lookup.
 ### `LLM_CACHE_TTL_DAYS`
 Default `3`.
 
-### `LLM_CACHE_MAX_ROWS`
+### `LLM_CACHE_MAX`
 Default `5000`. A row cap only so an unattended instance cannot grow the file
-forever.
+forever. (Was `LLM_CACHE_MAX_ROWS`; the old name is now inert, so re-check your env
+file after upgrading -- a silently ignored cap is the worst failure mode here.)
+
+The store refuses any answer generated at an explicit `LLM_THINKING_EFFORT` level,
+on read as well as on write, and refuses any text still carrying reasoning markers
+regardless of who asked. See the thinking section for why: the cache is shared
+between visitors and the replay path renders plain markdown, so a stored chain of
+thought would arrive as literal markup in someone else's answer.
 
 ### `LLM_CACHE_DIR`
 Default: resolved from the deployment, not from this repo. Override order is
@@ -232,13 +275,20 @@ LLM_PROVIDER=openai
 LLM_URL=http://gateway.internal:4000/v1/chat/completions
 LLM_MODEL=default
 LLM_KEY=***
-LLM_MAX_RESPONSE_TOKENS=8192
+LLM_MAX_RESPONSE_TOKENS=8096
 LLM_TEMPERATURE=1.0
-LLM_EXTRA_BODY={"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"none"}
+LLM_THINKING_EFFORT=none
+LLM_EXTRA_BODY={"top_p":0.95}
 LLM_CACHE_ENABLED=true
 LLM_CACHE_TTL_DAYS=3
-LLM_CACHE_MAX_ROWS=5000
+LLM_CACHE_MAX=5000
 ```
+
+`LLM_THINKING_EFFORT=none` is the explicit way to forbid reasoning. Note that the
+suppression keys no longer need to live in `LLM_EXTRA_BODY`: `none` applies them
+itself, which leaves the blob free for genuinely provider-specific knobs and stops
+an accidental edit there from switching thinking back on. Leaving
+`LLM_THINKING_EFFORT` unset is how you hand those keys back to `LLM_EXTRA_BODY`.
 
 Keep the file `0600`, owned by root, and load it with compose `env_file` so the
 key never lands in `docker-compose.yml` or in shell history.
