@@ -116,21 +116,42 @@ def is_absent(v):
 # real JSON a gateway is sent. It refuses to run against a body with nothing to
 # suppress: stripping keys nobody sent would pass every assertion while proving
 # nothing.
+#
+# A deployment that keeps the thinking switches in LLM_THINKING_EFFORT has no
+# blob at all, which is the recommended configuration and must not kill the
+# suite. Reading the real value guards against transcribing it wrongly, not
+# against it being absent, so fall back to a canonical body -- and say which was
+# used, since a truncated env file and a deliberate one look identical here.
+CANONICAL_EXTRA_BODY = {
+    "reasoning_effort": "none",
+    "chat_template_kwargs": {"enable_thinking": False},
+    "top_p": 0.95,
+}
+
+
 def _resolve_extra_body(argv):
     if len(argv) > 2:
-        raw = re.search(r"^LLM_EXTRA_BODY=(.*)$", open(argv[2]).read(), re.M)
-        if not raw:
-            sys.exit("FAIL: %s has no LLM_EXTRA_BODY assignment" % argv[2])
-        return json.loads(raw.group(1).strip().strip('"'))
+        try:
+            text = open(argv[2], encoding='utf-8').read()
+        except OSError as exc:
+            sys.exit("FAIL: cannot read %s: %s" % (argv[2], exc))
+        raw = re.search(r"^LLM_EXTRA_BODY=(.*)$", text, re.M)
+        if raw:
+            return json.loads(raw.group(1).strip().strip('"')), "deployment"
+        print("NOTE: %s carries no LLM_EXTRA_BODY; testing suppression against a "
+              "canonical body." % argv[2])
+        return dict(CANONICAL_EXTRA_BODY), "canonical"
     env = os.getenv("LLM_EXTRA_BODY", "").strip()
     if env:
-        return json.loads(env)
-    sys.exit("FAIL: no LLM_EXTRA_BODY to test against. Pass the deployment's env "
-             "file as the second argument, or export LLM_EXTRA_BODY=<json>.")
+        return json.loads(env), "environment"
+    print("NOTE: no LLM_EXTRA_BODY in the environment either; using the canonical "
+          "suppression body. Pass the deployment's env file as the second argument "
+          "to test against the value it really sends.")
+    return dict(CANONICAL_EXTRA_BODY), "canonical"
 
 
-REAL = _resolve_extra_body(sys.argv)
-print("REAL LLM_EXTRA_BODY keys:", list(REAL.keys()))
+REAL, REAL_SOURCE = _resolve_extra_body(sys.argv)
+print("REAL LLM_EXTRA_BODY keys: %s (from %s)" % (list(REAL.keys()), REAL_SOURCE))
 assert REAL, "meaningless against an empty extra_body"
 assert "reasoning_effort" in REAL or "enable_thinking" in str(REAL), \
     "the configured extra_body suppresses nothing, so the effort mapping cannot be tested"
