@@ -89,11 +89,14 @@ const HELPERS = `                        // Draw an answer the server already ge
 
                             box.style.display = 'block';
                             if (wrapper) wrapper.style.display = '';
-                            if (footer && is_interactive) footer.style.display = 'flex';
-                            if (answerWrap && answerWrap.classList.contains('sxng-collapsed')
-                                && data.offsetHeight > answerWrap.offsetHeight) {
-                                answerWrap.classList.add('sxng-is-overflowing');
-                            }
+                            /* The same two steps the end-of-stream path runs, in the same
+                               order, through the same two functions: reveal the row, THEN
+                               decide the clamp -- the row is inside the clipping box, so
+                               measuring before showing it would under-count and could leave
+                               a short stored answer clamped with the pill never offered. A
+                               stored answer has no stream to wait for, so nothing else will
+                               ever reveal this row. */
+                            if (is_interactive) revealInteractiveRow();
                             updateShowMore();
                             return true;
                         };
@@ -132,10 +135,11 @@ console.log('   verified removed region held the hash writer and the restore pat
 
 // Call sites of the deleted updateState().
 const callSites = [
-  ['                                conversation.turns.pop();\n                            }\n                            \n                            updateState();\n                            \n',
-   '                                conversation.turns.pop();\n                            }\n\n'],
-  ['                                await startStream(val, currentText);\n                            }\n                            updateState();\n',
-   '                                await startStream(val, currentText);\n                            }\n'],
+  /* The regenerate handler. Its body was rewritten to always re-answer the initial
+     query (reset turns + sources, then one startStream()), so the anchor that used
+     to sit on the old pop/else-branch shape is gone; this matches the new one. */
+  ['                            urls = [...conversation.originalSources];\n\n                            updateState();\n\n                            await startStream();\n                            updateState();\n',
+   '                            urls = [...conversation.originalSources];\n\n                            await startStream();\n'],
   ["                            conversation.turns.push({role: 'user', content: val, ts: Date.now()});\n                            updateState();\n",
    "                            conversation.turns.push({role: 'user', content: val, ts: Date.now()});\n"],
   ['                                await startStream(val, currentText, auxContext);\n                                updateState();\n',

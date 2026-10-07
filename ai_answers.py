@@ -611,13 +611,34 @@ INTERACTIVE_CSS = '''
                             display: flex;
                             align-items: center;
                         }
+                        /* The composer is a <textarea>, not an <input>: a reply that
+                           wraps has to be readable in full, so the box grows with its
+                           content (see autoGrow) instead of scrolling one hidden line
+                           sideways. A textarea does NOT inherit font, so the family and
+                           size below are load-bearing -- without them the placeholder
+                           and the typed text render in UA serif. */
                         .sxng-input {
+                            display: block;
                             width: 100%;
                             min-width: 0;
-                            height: 24px;
+                            /* min-height, never height: an explicit height would stop the
+                               box growing. rows="1" in the markup makes height:auto
+                               resolve to exactly one line. */
+                            min-height: 24px;
+                            max-height: 12rem;
                             line-height: 24px;
                             background: transparent;
                             border: none;
+                            /* The script sizes this box; a UA resize handle would sit on
+                               the corner and fight it. */
+                            resize: none;
+                            /* Wrap on word boundaries, and break a single word that is
+                               longer than the line rather than pushing it out of the
+                               field. overflow-wrap alone covers both; a matching
+                               word-break would be a second knob for the same thing. */
+                            white-space: pre-wrap;
+                            overflow-wrap: break-word;
+                            overflow-y: auto;
                             color: var(--sxng-field-text, #333);
                             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
                             font-size: 1rem;
@@ -1079,7 +1100,7 @@ INTERACTIVE_HTML = '''
                         <form id="sxng-action-form" class="sxng-input-wrapper">
                             <div class="sxng-input-field">
                                 <div class="sxng-input-row">
-                                    <input type="text" id="sxng-action-input" class="sxng-input" placeholder="Ask anything" aria-label="Ask a follow-up" autocomplete="off">
+                                    <textarea id="sxng-action-input" class="sxng-input" placeholder="Ask anything" aria-label="Ask a follow-up" autocomplete="off" rows="1"></textarea>
                                 </div>
                                 <button type="submit" id="btn-action" class="sxng-input-submit" title="Send / Continue">
                                     <svg viewBox="0 0 24 24"><path d="M19,7V11H5.83L9.41,7.41L8,6L2,12L8,18L9.41,16.59L5.83,13H21V7H19Z"/></svg>
@@ -2669,11 +2690,14 @@ INTERACTIVE_JS = r'''
 
                             box.style.display = 'block';
                             if (wrapper) wrapper.style.display = '';
-                            if (footer && is_interactive) footer.style.display = 'flex';
-                            if (answerWrap && answerWrap.classList.contains('sxng-collapsed')
-                                && data.offsetHeight > answerWrap.offsetHeight) {
-                                answerWrap.classList.add('sxng-is-overflowing');
-                            }
+                            /* The same two steps the end-of-stream path runs, in the same
+                               order, through the same two functions: reveal the row, THEN
+                               decide the clamp -- the row is inside the clipping box, so
+                               measuring before showing it would under-count and could leave
+                               a short stored answer clamped with the pill never offered. A
+                               stored answer has no stream to wait for, so nothing else will
+                               ever reveal this row. */
+                            if (is_interactive) revealInteractiveRow();
                             updateShowMore();
                             return true;
                         };
@@ -2740,23 +2764,51 @@ INTERACTIVE_JS = r'''
                         };
 
                         document.getElementById('btn-regen').onclick = async () => {
+                            /* Regenerate re-answers the INITIAL query, always. It is
+                               not "ask the last message again": the old handler popped
+                               the final assistant turn and then streamed whatever the
+                               last user turn happened to say, so after a follow-up the
+                               button silently destroyed the thread and re-asked the
+                               follow-up instead. A follow-up answered the answer it was
+                               generated from, so once that answer is replaced the rest
+                               of the thread is stale -- the conversation restarts.
+                               Sources reset with it: a follow-up appends freshly
+                               fetched urls, and citations in a fresh initial answer
+                               must resolve against the original result set. */
                             data.innerHTML = '<span class="sxng-cursor"></span>';
                             footer.style.display = 'none';
-                            
-                            if (conversation.turns.length > 0 && conversation.turns[conversation.turns.length - 1].role === 'assistant') {
-                                conversation.turns.pop();
-                            }
 
-                            if (conversation.turns.length <= 1) {
-                                await startStream();
-                            } else {
-                                const val = conversation.turns[conversation.turns.length - 1].content;
-                                const currentText = conversation.turns.slice(0, -1).slice(-6)
-                                    .map(t => (t.role === 'user' ? 'Q' : 'A') + ': ' + t.content)
-                                    .join('\\n\\n');
-                                await startStream(val, currentText);
-                            }
+                            conversation.turns = [{role: 'user', content: conversation.originalQuery, ts: Date.now()}];
+                            urls = [...conversation.originalSources];
+
+                            await startStream();
                         };
+
+                        /* The composer is a textarea so a wrapped reply stays readable,
+                           which means the box must be sized to its own content. Setting
+                           height to auto first is what makes scrollHeight read as the
+                           natural content height rather than the previously forced one.
+                           No numeric cap here on purpose: max-height in the stylesheet
+                           is the single limit, and an explicit height above it is simply
+                           clamped by CSS with overflow-y scrolling the rest. Hard-coding
+                           a second number here would give the box two owners of one
+                           limit, and they would drift. */
+                        const autoGrow = () => {
+                            input.style.height = 'auto';
+                            input.style.height = input.scrollHeight + 'px';
+                        };
+                        input.addEventListener('input', autoGrow);
+
+                        /* A textarea does not submit a form on Enter the way an
+                           <input> did -- without this the composer becomes two-click
+                           only. Enter submits, Shift+Enter inserts a newline, which is
+                           the convention the multiline box makes necessary. */
+                        input.addEventListener('keydown', (e) => {
+                            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                                e.preventDefault();
+                                if (input.value.trim()) handleAction(e);
+                            }
+                        });
 
                         const handleAction = async (e) => {
                             if (e) e.preventDefault();
@@ -2769,6 +2821,10 @@ INTERACTIVE_JS = r'''
                                 .join('\\n\\n');
 
                             input.value = '';
+                            /* Without this the box stays tall after its content is
+                               gone -- a submitted multi-line reply would leave a blank
+                               tower until the next keystroke. */
+                            autoGrow();
                             input.blur();
                             footer.style.display = 'none';
 
@@ -2880,11 +2936,55 @@ FRONTEND_JS_TEMPLATE = r"""
     window.addEventListener('pagehide', _markUnloading);
     window.addEventListener('beforeunload', _markUnloading);
 
+    /* Two different questions, and collapsing them into one measurement produced a
+       real wart: "should the clamp be released?" is NOT the same as "is anything
+       cut off?".
+
+       Is anything cut off -- measured on the clipping BOX, since the interactive
+       row is inside it now. This decides whether the Show more pill is offered.
+       Anything at all being cut (answer text, or the row) means the reader needs
+       the control, so the answer element alone would under-count here. */
+    const isAnswerClipped = () => !!answerWrap
+        && answerWrap.classList.contains('sxng-collapsed')
+        && answerWrap.scrollHeight > answerWrap.clientHeight + 1;
+
+    /* Should the clamp be released -- measured on the ANSWER only. The clamp
+       exists to hide a long ANSWER; if the answer fits inside it, there is
+       nothing to reveal, and the clamp must go even when the answer plus the
+       action row together exceed 14rem. Measuring the box instead would leave a
+       short answer "collapsed" with a Show more pill over a fully visible answer,
+       where clicking it reveals no extra prose -- only the copy/regenerate row. */
+    const answerFitsInClamp = () => !!answerWrap
+        && !!data && data.offsetHeight <= answerWrap.clientHeight + 10;
+
+    const refreshOverflowState = () => {
+        if (!answerWrap) return;
+        if (isAnswerClipped()) answerWrap.classList.add('sxng-is-overflowing');
+        else answerWrap.classList.remove('sxng-is-overflowing');
+    };
+
+    /* One end-of-stream decision point, used by every caller: drop the clamp if
+       there is nothing left to reveal, otherwise make sure the pill is offered
+       for whatever IS cut off. Both branches are reachable and neither is a
+       no-op for the other, so removing either measurement is observable. */
     const updateShowMore = () => {
-        if (!answerWrap || !answerWrap.classList.contains('sxng-collapsed')) return;
-        if (data.offsetHeight <= answerWrap.offsetHeight + 10) {
+        if (!answerWrap) return;
+        if (answerWrap.classList.contains('sxng-collapsed') && answerFitsInClamp()) {
             answerWrap.classList.remove('sxng-collapsed');
+            answerWrap.classList.remove('sxng-is-overflowing');
+            return;
         }
+        refreshOverflowState();
+    };
+
+    /* Showing the interactive row is the one change that can create overflow AFTER
+       the stream has finished: the row is inside the clipping box, and it only
+       appears once the model stops. The end-of-stream caller runs this BEFORE
+       updateShowMore(), so both measurements are taken with the row present --
+       otherwise a short answer that gained a footer would be left clipped with the
+       pill never offered, stranding copy, regenerate and the composer. */
+    const revealInteractiveRow = () => {
+        if (footer) footer.style.display = 'flex';
     };
     
     __CITATION_HELPER_JS__
@@ -3734,11 +3834,10 @@ FRONTEND_JS_TEMPLATE = r"""
                     streamBuffer = '';
                 }
 
-                if (answerWrap && answerWrap.classList.contains('sxng-collapsed')) {
-                    if (data.offsetHeight > answerWrap.offsetHeight) {
-                        answerWrap.classList.add('sxng-is-overflowing');
-                    }
-                }
+                /* One measurement path for "is anything cut off", shared with the
+                   cached render and the end-of-stream reveal. The interactive row lives
+                   inside the clipping box, so the answer element alone under-counts. */
+                refreshOverflowState();
             };
 
             while (true) {
@@ -5870,7 +5969,10 @@ class SXNGPlugin(Plugin):
             interactive_html = INTERACTIVE_HTML if is_interactive else ''
             interactive_js_init = INTERACTIVE_JS if is_interactive else ''
 
-            interactive_js_complete = "footer.style.display = 'flex';" if is_interactive else ''
+            # Reveal through the helper, not by setting display directly: the row is
+            # inside the clipping box, so showing it can itself create overflow that
+            # the Show more pill has to be re-offered for.
+            interactive_js_complete = "revealInteractiveRow();" if is_interactive else ''
             stream_fn_sig = 'async function startStream(overrideQ = null, prevAnswer = null, auxContext = null)'
             stream_q = 'overrideQ || q_init' if is_interactive else 'q_init'
             stream_body = f'''prev_answer: prevAnswer''' if is_interactive else ''
@@ -6397,7 +6499,12 @@ class SXNGPlugin(Plugin):
                             width: 100%; box-sizing: border-box;
                             background: var(--color-base-background, #fff);
                             border: 1px solid var(--sxng-show-more-border, var(--sxng-hairline, #ddd));
-                            border-radius: 12px; padding: 11px 15px; cursor: pointer;
+                            /* Fully rounded ends, not a rounded rectangle: the pill is
+                               full width, so a fixed 12px radius read as a rectangle
+                               with soft corners. Any radius >= half the box height
+                               renders as a true capsule, hence the huge value rather
+                               than 50%. */
+                            border-radius: 9999px; padding: 11px 15px; cursor: pointer;
                             color: var(--color-base-font, #444); font-size: 0.9rem; font-weight: 500;
                             font-family: inherit; line-height: 1.2; z-index: 10;
                         }}
@@ -6421,11 +6528,11 @@ class SXNGPlugin(Plugin):
                     </div>
                     <div id="sxng-answer-wrap" class="{collapsed_class}">
                         <p id="sxng-stream-data"><span class="sxng-cursor"></span></p>
+                        {interactive_html}
                         <div class="sxng-show-more-wrap" onclick="document.getElementById('sxng-answer-wrap').classList.remove('sxng-collapsed'); this.style.display='none';">
                             <button class="sxng-show-more-btn"><span>Show more</span><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.5 9.25 12 15.75 18.5 9.25"/></svg></button>
                         </div>
                     </div>
-                    {interactive_html}
                     <script>
                     {js_code}
                     </script>

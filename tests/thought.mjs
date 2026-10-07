@@ -5,7 +5,7 @@
    file couples this suite to one spelling while risking that they leak into
    transcripts, logs, or clipboard history. */
 import fs from 'fs';
-import { open, waitDone, spyClipboard } from './harness.mjs';
+import { open, waitDone, spyClipboard, expandAnswer } from './harness.mjs';
 import { ICSS } from './parts.mjs';
 
 /* startStream has three exits. The normal one shows the footer; the "reasoning
@@ -307,6 +307,10 @@ console.log('\n--- behavior: Copy answer must exclude the chain of thought ---')
     const SENTINEL = 'PRIVATECHAINOFTHOUGHTMARKER';
     const { page, errors, close } = await open('light', OPEN + SENTINEL + ' ' + THOUGHT + CLOSE + ANSWER, { every: 6, delay: 3 });
     ok(await waitDone(page, 25000, 20), 'stream completed');
+    /* The copy button lives inside the clipped box, so a reader has to expand
+       before clicking it -- and so must this test, or it clicks a node that is
+       not hit-testable and asserts on a clipboard that was never written. */
+    await expandAnswer(page);
     await spyClipboard(page);
     await page.click('#btn-copy');
     await new Promise(r => setTimeout(r, 300));

@@ -77,6 +77,55 @@ export async function breakSecureContext(page) {
     });
 }
 
+/* Expand a collapsed answer the way a reader must, then let the entrance
+   animation settle.
+
+   The copy / regenerate / composer row lives INSIDE #sxng-answer-wrap, which
+   clips to 14rem with overflow:hidden. A clipped-out element is not hit-testable,
+   so page.click('#btn-copy') on a collapsed answer can never land -- correctly,
+   since a real reader cannot click it either. Suites that need the row therefore
+   have to expand first. Doing it by clicking the Show more pill (rather than
+   removing sxng-collapsed with evaluate) keeps the assertion path honest: it
+   exercises the control that has to work in production, and a pill that stopped
+   releasing the clamp fails here instead of being invisible to every test.
+
+   No-op when the answer is short enough not to collapse. The settle wait matters
+   as much as the click: the row animates up 10px over 0.5s, and measuring or
+   clicking mid-animation reads a bottom edge that is not its resting position. */
+export async function expandAnswer(page, ms = 12000) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+        const state = await page.evaluate(() => {
+            const w = document.getElementById('sxng-answer-wrap');
+            if (!w) return 'nowrap';
+            if (!w.classList.contains('sxng-collapsed')) return 'open';
+            const pill = document.querySelector('.sxng-show-more-wrap');
+            if (!pill || getComputedStyle(pill).display === 'none') return 'nopill';
+            const b = document.querySelector('.sxng-show-more-btn');
+            if (!b) return 'nopill';
+            b.click();
+            return 'clicked';
+        }).catch(() => 'error');
+        if (state === 'open' || state === 'nowrap') break;
+        if (state === 'nopill' || state === 'error') {
+            /* Collapsed with no pill: either genuinely not overflowing, or a real
+               bug that strands the row. Let the caller's own assertions decide. */
+            break;
+        }
+        await new Promise(r => setTimeout(r, 60));
+    }
+    await page.evaluate(() => new Promise((res) => {
+        const f = document.getElementById('sxng-footer');
+        const done = () => res();
+        if (!f) return done();
+        const cs = getComputedStyle(f);
+        if (cs.animationName === 'none' || cs.opacity === '1') return done();
+        f.addEventListener('animationend', done, { once: true });
+        setTimeout(done, 1500);   // never hang the suite on an animation event
+    }));
+    await new Promise(r => setTimeout(r, 60));
+}
+
 export async function waitDone(page, ms = 20000, minChars = 1) {
     const t0 = Date.now();
     while (Date.now() - t0 < ms) {

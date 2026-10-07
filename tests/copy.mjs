@@ -96,8 +96,13 @@ console.log('\n--- http fallback (no secure context, no navigator.clipboard) ---
     const st = await page.evaluate(() => ({ n: window.__execCalls, txt: window.__execCopied }));
     ok(st.n >= 1, 'execCommand fallback was actually invoked', 'calls=' + st.n);
     ok(st.txt === EXPECTED, 'fallback copied the same verbatim text', JSON.stringify((st.txt || '').slice(0, 90)));
-    const leftovers = await page.evaluate(() => [...document.querySelectorAll('textarea')].length);
-    ok(leftovers === 0, 'no textarea left behind in the DOM', 'n=' + leftovers);
+    /* legacyCopy() builds a throwaway <textarea> and must remove it. The composer
+       is a textarea of its own now, so count only the throwaway: matching on the
+       bare tag would report the composer as a leak, and the tempting "fix" --
+       dropping the assertion -- would quietly retire the cleanup check. */
+    const leftovers = await page.evaluate(() => [...document.querySelectorAll('textarea')]
+        .filter(t => t.id !== 'sxng-action-input').length);
+    ok(leftovers === 0, 'no throwaway textarea left behind by the copy fallback', 'n=' + leftovers);
     ok(errors.length === 0, 'no page errors', JSON.stringify(errors.slice(0, 2)));
     await close();
 }

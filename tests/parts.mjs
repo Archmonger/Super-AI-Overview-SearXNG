@@ -59,6 +59,13 @@ export function cardHtml({ collapsed = true, context = '', q = 'capital cities',
     ] } = {}) {
     const b64 = Buffer.from(context, 'utf8').toString('base64');
     const raw = pyStr("html_payload = f'''", "\n            '''");
+    /* The hook the server injects at end-of-stream, read out of the source rather
+       than restated here. It used to set footer.style.display directly and now
+       calls the helper that does it, so the harness cannot drift from production
+       by pinning an old spelling -- a hardcoded string here would exercise a path
+       the shipped code no longer runs and would pass either way. */
+    const COMPLETE = (/interactive_js_complete = "([^"]*)"/.exec(src) || [])[1];
+    if (!COMPLETE) throw new Error('missing interactive_js_complete in the source');
     const JS = TPL.replace('__IS_INTERACTIVE__', 'true').replace('__JS_Q__', safeJson(q)).replace('__JS_LANG__', safeJson('en'))
         .replace('__JS_URLS__', safeJson(urls))
         .replace('__JS_SOURCES__', safeJson(sources)).replace('__B64_CONTEXT__', safeJson(b64))
@@ -69,7 +76,7 @@ export function cardHtml({ collapsed = true, context = '', q = 'capital cities',
         .replace('__INTERACTIVE_JS_INIT__', IJS)
         .replace('__STREAM_FN_SIG__', 'async function startStream(overrideQ = null, prevAnswer = null, auxContext = null)')
         .replace('__STREAM_Q__', 'overrideQ || q_init').replace('__STREAM_BODY__', ', prev_answer: prevAnswer')
-        .replace('__INTERACTIVE_JS_COMPLETE__', "footer.style.display = 'flex';");
+        .replace('__INTERACTIVE_JS_COMPLETE__', COMPLETE);
     const js = raw.replace(/\{\{/g, '\u0001').replace(/\}\}/g, '\u0002').split('{interactive_css}').join(ICSS)
         .split('{interactive_html}').join(IHTML).split('{collapsed_class}').join(collapsed ? 'sxng-collapsed' : '')
         .split('{js_code}').join(JS).replace(/\u0001/g, '{').replace(/\u0002/g, '}');
