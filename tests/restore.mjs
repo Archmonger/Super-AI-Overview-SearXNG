@@ -28,13 +28,13 @@ body{margin:0;background:var(--color-base-background);color:var(--color-base-fon
 function serve({ cachedAnswer, streamAnswer, hits = { n: 0 }, cacheStatus = null }) {
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
-    if (u.pathname === '/ai-cached-answer') {
+    if (u.pathname === '/super-ai-overview/cached-answer') {
       if (cacheStatus) { res.writeHead(cacheStatus, { 'Content-Type': 'text/plain' }); return res.end('unavailable'); }
       if (cachedAnswer == null) { res.writeHead(404); return res.end('gone'); }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ answer: cachedAnswer, created_at: Date.now() / 1000, age_sec: 42 }));
     }
-    if (u.pathname === '/ai-stream') {
+    if (u.pathname === '/super-ai-overview/stream') {
       hits.n++;
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
       const a = streamAnswer ?? 'freshly generated';

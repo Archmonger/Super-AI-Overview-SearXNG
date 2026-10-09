@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Rebuild ai_answers.py from the pristine base.
+/* Rebuild super_ai_overview.py from the pristine base.
 
    The plugin is not edited in place. Each feature lands as an "applier" module
    under build/ that performs anchor-asserted string substitutions on live.py,
@@ -17,11 +17,11 @@
    against a dirty tree.
 
    Usage:
-     node tools/build.mjs            rebuild, overwriting ai_answers.py
+     node tools/build.mjs            rebuild, overwriting super_ai_overview.py
      node tools/build.mjs --verify   rebuild and fail if it differs from the
-                                     committed ai_answers.py
+                                     committed super_ai_overview.py
 
-   The committed ai_answers.py is what the container runs; this script is the
+   The committed super_ai_overview.py is what the container runs; this script is the
    proof that it is reproducible rather than hand-edited.
 */
 import fs from 'fs';
@@ -31,7 +31,7 @@ import { execFileSync } from 'child_process';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const BUILD = path.join(ROOT, 'build');
-const OUT = path.join(ROOT, 'ai_answers.py');
+const OUT = path.join(ROOT, 'super_ai_overview.py');
 
 const APPLYERS = [
     'apply.mjs', 'apply2.mjs', 'apply3.mjs', 'apply4.mjs',
@@ -85,18 +85,18 @@ try {
     if (verify) {
         const committed = fs.readFileSync(OUT);
         if (sha(committed) !== digest) {
-            console.error('VERIFY FAILED: ai_answers.py does not match a rebuild from build/base.py');
+            console.error('VERIFY FAILED: super_ai_overview.py does not match a rebuild from build/base.py');
             console.error('  committed ' + sha(committed).slice(0, 16));
             console.error('  rebuilt   ' + digest.slice(0, 16));
             console.error('  The artifact was hand-edited, or an applier changed without a rebuild.');
             process.exit(1);
         }
-        console.log('VERIFY OK  ai_answers.py is reproducible (' + digest.slice(0, 16) + ')');
+        console.log('VERIFY OK  super_ai_overview.py is reproducible (' + digest.slice(0, 16) + ')');
         process.exit(0);
     }
 
     fs.writeFileSync(OUT, built);
-    console.log('built ai_answers.py  ' + built.length + ' bytes  sha256 ' + digest.slice(0, 16));
+    console.log('built super_ai_overview.py  ' + built.length + ' bytes  sha256 ' + digest.slice(0, 16));
 } finally {
     fs.rmSync(work, { recursive: true, force: true });
 }

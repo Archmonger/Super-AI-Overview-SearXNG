@@ -18,7 +18,7 @@ export async function open(theme = 'light', answer = '', opts = {}) {
     const card = cardHtml({ context: 'ctx', urlState });
     const srv = http.createServer(async (req, res) => {
         const u = new URL(req.url, 'http://x');
-        if (u.pathname === '/ai-stream') {
+        if (u.pathname === '/super-ai-overview/stream') {
             res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
             for (let i = 0; i < answer.length; i += every) { res.write(answer.slice(i, i + every)); await new Promise(r => setTimeout(r, delay)); }
             res.end(); return;

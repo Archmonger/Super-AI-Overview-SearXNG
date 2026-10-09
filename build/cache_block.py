@@ -47,16 +47,16 @@ class AnswerCache:
     """
 
     _SCHEMA = """
-        CREATE TABLE IF NOT EXISTS ai_answers (
+        CREATE TABLE IF NOT EXISTS super_ai_overview (
             key          TEXT PRIMARY KEY,
             answer       TEXT    NOT NULL,
             created_at   REAL    NOT NULL,
             accessed_at  REAL    NOT NULL DEFAULT 0,
             hits         INTEGER NOT NULL DEFAULT 0
         );
-        CREATE INDEX IF NOT EXISTS ix_ai_answers_created ON ai_answers (created_at);
-        CREATE INDEX IF NOT EXISTS ix_ai_answers_recent
-            ON ai_answers ((COALESCE(NULLIF(accessed_at, 0), created_at)));
+        CREATE INDEX IF NOT EXISTS ix_super_ai_overview_created ON super_ai_overview (created_at);
+        CREATE INDEX IF NOT EXISTS ix_super_ai_overview_recent
+            ON super_ai_overview ((COALESCE(NULLIF(accessed_at, 0), created_at)));
     """
 
     def __init__(self, path: str, ttl_sec: float, max_rows: int, enabled: bool = True):
@@ -124,7 +124,7 @@ class AnswerCache:
             self._ensure_schema()
             con = self._connect()
             cur = con.execute(
-                "SELECT answer, created_at FROM ai_answers "
+                "SELECT answer, created_at FROM super_ai_overview "
                 "WHERE key = ? AND created_at > ?",
                 (key, now - self.ttl_sec),
             )
@@ -134,7 +134,7 @@ class AnswerCache:
             # Touch the row so the capacity sweeper keeps answers people are
             # actually reading and drops the ones nobody asked for again.
             con.execute(
-                "UPDATE ai_answers SET accessed_at = ?, hits = hits + 1 WHERE key = ?",
+                "UPDATE super_ai_overview SET accessed_at = ?, hits = hits + 1 WHERE key = ?",
                 (now, key),
             )
             con.commit()
@@ -184,7 +184,7 @@ class AnswerCache:
             self._ensure_schema()
             con = self._connect()
             con.execute(
-                "INSERT OR REPLACE INTO ai_answers "
+                "INSERT OR REPLACE INTO super_ai_overview "
                 "(key, answer, created_at, accessed_at, hits) "
                 "VALUES (?, ?, ?, 0, 0)",
                 (key, answer, now),
@@ -210,7 +210,7 @@ class AnswerCache:
         try:
             self._ensure_schema()
             con = self._connect()
-            n = con.execute("DELETE FROM ai_answers WHERE key = ?", (key,)).rowcount
+            n = con.execute("DELETE FROM super_ai_overview WHERE key = ?", (key,)).rowcount
             con.commit()
             return n
         except Exception as exc:  # noqa: BLE001
@@ -228,13 +228,13 @@ class AnswerCache:
         re-read answer outranks one generated long ago and never looked at.
         """
         expired = con.execute(
-            "DELETE FROM ai_answers WHERE created_at <= ?", (now - self.ttl_sec,)
+            "DELETE FROM super_ai_overview WHERE created_at <= ?", (now - self.ttl_sec,)
         ).rowcount
         trimmed = 0
         if self.max_rows > 0:
             trimmed = con.execute(
-                "DELETE FROM ai_answers WHERE key NOT IN ("
-                "  SELECT key FROM ai_answers "
+                "DELETE FROM super_ai_overview WHERE key NOT IN ("
+                "  SELECT key FROM super_ai_overview "
                 "  ORDER BY COALESCE(NULLIF(accessed_at, 0), created_at) DESC LIMIT ?"
                 ")",
                 (self.max_rows,),
@@ -243,7 +243,7 @@ class AnswerCache:
             logger.info(
                 "%s: answer cache sweep dropped %d expired, %d over capacity (%d rows kept)",
                 PLUGIN_NAME, expired, trimmed,
-                con.execute("SELECT COUNT(*) FROM ai_answers").fetchone()[0],
+                con.execute("SELECT COUNT(*) FROM super_ai_overview").fetchone()[0],
             )
 
     def stats(self) -> dict:
@@ -255,7 +255,7 @@ class AnswerCache:
                 "SELECT COUNT(*) AS n, COALESCE(SUM(hits), 0) AS h, "
                 "MIN(created_at) AS oldest, MAX(created_at) AS newest, "
                 "SUM(CASE WHEN created_at <= ? THEN 1 ELSE 0 END) AS stale "
-                "FROM ai_answers",
+                "FROM super_ai_overview",
                 (now - self.ttl_sec,),
             ).fetchone()
             return {
@@ -295,7 +295,7 @@ def cache_key(query: str, lang: str) -> str:
         return ""
     lang_part = (lang or "all").strip().lower()
     digest = hashlib.sha256(f"{folded.casefold()}\x00{lang_part}".encode("utf-8")).hexdigest()
-    return f"aianswers:v1:{digest}"
+    return f"super_ai_overview:v1:{digest}"
 
 
 # Provider finish reasons meaning "this answer was cut short or suppressed".

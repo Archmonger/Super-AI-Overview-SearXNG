@@ -12,7 +12,7 @@ in, point two environment variables at your gateway, and it registers its own
 routes.
 
 ```
-plugins/ai_answers.py  ->  /usr/local/searxng/searx/plugins/ai_answers.py   (ro)
+plugins/super_ai_overview.py  ->  /usr/local/searxng/searx/plugins/super_ai_overview.py   (ro)
 ```
 
 ## Quick start
@@ -22,13 +22,13 @@ plugins/ai_answers.py  ->  /usr/local/searxng/searx/plugins/ai_answers.py   (ro)
 services:
   searxng:
     volumes:
-      - ./plugins/ai_answers.py:/usr/local/searxng/searx/plugins/ai_answers.py:ro
+      - ./plugins/super_ai_overview.py:/usr/local/searxng/searx/plugins/super_ai_overview.py:ro
     env_file:
-      - ./ai-answers.env        # 0600; holds the gateway key
+      - ./super-ai-overview.env        # 0600; holds the gateway key
 ```
 
 ```bash
-# ai-answers.env
+# super-ai-overview.env
 LLM_PROVIDER=openai
 LLM_URL=https://your-gateway/v1/chat/completions
 LLM_MODEL=your-model
@@ -44,7 +44,7 @@ Confirm it is actually loaded rather than trusting the volume mount -- the
 plugin's own row appearing on `/preferences` is the only reliable signal:
 
 ```bash
-curl -s localhost:8080/preferences | grep -c plugin_ai_answers   # -> 1
+curl -s localhost:8080/preferences | grep -c plugin_super_ai_overview   # -> 1
 ```
 
 `settings.yml` may well use `use_default_settings: true` and never mention the
@@ -58,12 +58,12 @@ list and the per-source citation metadata from that same slice, so `sources[i]`
 describes `urls[i]` by construction rather than by two code paths agreeing to
 keep them in step.
 
-The answer streams as plain text over `POST /ai-stream`. The browser renders it
+The answer streams as plain text over `POST /super-ai-overview/stream`. The browser renders it
 incrementally: `renderMarkdown` is a small block+inline parser, and the streaming
 path commits one line at a time while holding open constructs (a fence, a table
 header) until they settle.
 
-`GET /ai-cached-answer` serves a stored answer so a repeated question costs a
+`GET /super-ai-overview/cached-answer` serves a stored answer so a repeated question costs a
 SQLite lookup instead of a model call.
 
 ### When the results are not enough
@@ -154,7 +154,7 @@ Three interactions worth knowing before you tune anything:
 The artifact is generated, not hand-edited:
 
 ```bash
-node tools/build.mjs           # rebuild ai_answers.py from build/base.py
+node tools/build.mjs           # rebuild super_ai_overview.py from build/base.py
 node tools/build.mjs --verify  # fail if the committed artifact drifted
 ```
 
@@ -190,7 +190,7 @@ container where `searx`, `flask` and `flask_babel` exist:
 docker cp tests/python/unit.py      searxng:/tmp/unit.py
 docker cp tests/python/looptest.py  searxng:/tmp/looptest.py
 docker cp tests/python/thinktest.py searxng:/tmp/thinktest.py
-docker cp ai_answers.py             searxng:/tmp/candidate.py
+docker cp super_ai_overview.py             searxng:/tmp/candidate.py
 for t in unit looptest thinktest; do
   docker exec -u searxng -e PYTHONPATH=/usr/local/searxng searxng \
     /usr/local/searxng/.venv/bin/python3 /tmp/$t.py /tmp/candidate.py
@@ -214,7 +214,7 @@ and the scrubber once used two different marker vocabularies: the scrub matched
 nothing, chain-of-thought was stored verbatim and replayed as answer prose, and
 nothing rendered wrongly enough for any earlier layer to notice.
 
-Suites read the committed `ai_answers.py` by default, so a green run is a green
+Suites read the committed `super_ai_overview.py` by default, so a green run is a green
 run about what ships. `SXA_PLUGIN=/path/to/candidate.py` points them at a build
 you have not promoted yet.
 
@@ -238,7 +238,7 @@ false green once:
   badges, so the badge suite must skip rather than pass on an empty set.
 - When testing through a route, assert which module owns it. Importing
   `searx.webapp` registers the *deployed* plugin, so a probe that posts to
-  `/ai-stream` after that import measures the installed file no matter which path
+  `/super-ai-overview/stream` after that import measures the installed file no matter which path
   it loaded -- a whole round of A/B results said "no change" because of this.
   Register the module under test yourself and assert `view.__module__`.
 - Script the fake transport by request shape, not by call count. The capability
@@ -253,7 +253,7 @@ false green once:
 - Cached rows hold answer **text only**. Citation URLs are resolved from the live
   page each time, deliberately: persisting caller-supplied URLs would let anyone
   with a valid token poison what `[3]` links to for every later reader.
-- `/ai-stream` and `/ai-auxiliary-search` require an HMAC token minted from
+- `/super-ai-overview/stream` and `/super-ai-overview/auxiliary-search` require an HMAC token minted from
   `server.secret_key`. A leave `server.secret_key` at the default
   `ultrasecretkey` and the plugin logs a warning -- tokens are then forgeable.
 - Engine availability is a real dependency. Rate-limited engines return pages with

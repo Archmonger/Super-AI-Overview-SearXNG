@@ -41,7 +41,7 @@ def ck(name, cond, extra=''):
 
 plg = m.SXNGPlugin.__new__(m.SXNGPlugin)
 plg._load_config()
-plg.secret = hashlib.sha256(f"ai_answers_{searx.settings['server']['secret_key']}".encode()).hexdigest()
+plg.secret = hashlib.sha256(f"super_ai_overview_{searx.settings['server']['secret_key']}".encode()).hexdigest()
 plg.active = True
 plg.log = m.logger
 plg.init(app)
@@ -161,7 +161,7 @@ def run_post(client_payload):
     ts = str(time.time())
     tok = ts + '.' + hmac.new(plg.secret.encode(), ts.encode(), hashlib.sha256).hexdigest()
     with app.test_client() as c:
-        r = c.post('/ai-stream', json=dict(client_payload, tk=tok))
+        r = c.post('/super-ai-overview/stream', json=dict(client_payload, tk=tok))
         return r.status_code, b''.join(r.response).decode('utf-8', 'replace')
 
 

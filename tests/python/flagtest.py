@@ -2,7 +2,7 @@
 
 Run against a copy of the plugin:
 
-    python3 flagtest.py <path-to-ai_answers.py> [path-to-ai-answers.env]
+    python3 flagtest.py <path-to-super_ai_overview.py> [path-to-super-ai-overview.env]
 
 Why this file keeps being rewritten rather than extended: it is the only thing
 standing between a change to the thinking knobs and a silent production
@@ -29,7 +29,7 @@ import threading
 import time
 import typing
 
-DEFAULT_PLUGIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "ai_answers.py")
+DEFAULT_PLUGIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "super_ai_overview.py")
 path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PLUGIN
 src = open(path).read()
 lines = src.split("\n")

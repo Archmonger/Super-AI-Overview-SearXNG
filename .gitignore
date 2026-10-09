@@ -15,5 +15,5 @@ __pycache__/
 # Never commit deployment configuration. The env file holds the gateway key and
 # is 0600 root:root on the host; the live settings.yml carries instance-specific
 # values. Both are read from the deployment, never from this repo.
-ai-answers.env
+super-ai-overview.env
 settings.yml

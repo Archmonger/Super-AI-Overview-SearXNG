@@ -379,7 +379,7 @@ def _normalise_search_query(raw):
 def _run_self_search(plugin, query, request_obj, app_obj, lang, offset, exclude_urls):
     """Search through SearXNG itself and return ``(context, sources, count)``.
 
-    Deliberately the same code path as /ai-auxiliary-search -- SearchWithPlugins
+    Deliberately the same code path as /super-ai-overview/auxiliary-search -- SearchWithPlugins
     with the visitor's own disabled engines -- so a searched answer is built from
     the same normalised results the rest of the instance produces. Re-implementing
     against the public /search endpoint instead would bypass the visitor's
@@ -476,7 +476,7 @@ def _run_self_search(plugin, query, request_obj, app_obj, lang, offset, exclude_
     sources = plugin._citation_sources(results[:len(urls)])
     return context, sources, len(urls)
 
-PLUGIN_NAME = "AI Answers"
+PLUGIN_NAME = "Super AI Overview"
 DEFAULT_TABS = "general,science,it,news"
 
 #: Defaults for the knobs an operator may leave unset.  Named rather than
@@ -2712,7 +2712,7 @@ INTERACTIVE_JS = r'''
                                 const ctl = new AbortController();
                                 const timer = setTimeout(() => ctl.abort(), 2500);
                                 try {
-                                    const r = await fetch(script_root + '/ai-cached-answer?' + params.toString(),
+                                    const r = await fetch(script_root + '/super-ai-overview/cached-answer?' + params.toString(),
                                                          {signal: ctl.signal});
                                     if (!r.ok) return null;
                                     const j = await r.json();
@@ -2846,7 +2846,7 @@ INTERACTIVE_JS = r'''
                                 const synthesized = synthesizeQuery(q_init, val);
                                 let auxContext = null;
                                 try {
-                                    const auxData = await fetch(script_root + '/ai-auxiliary-search', {
+                                    const auxData = await fetch(script_root + '/super-ai-overview/auxiliary-search', {
                                         method: 'POST',
                                         headers: {'Content-Type': 'application/json'},
                                         body: JSON.stringify({query: synthesized, lang: lang_init, offset: urls.length, tk: tk_init})
@@ -2926,7 +2926,7 @@ FRONTEND_JS_TEMPLATE = r"""
     const data = document.getElementById('sxng-stream-data');
     const answerWrap = document.getElementById('sxng-answer-wrap');
     const answersContainer = box.closest('#answers');
-    if (answersContainer) answersContainer.classList.add('sxng-ai-answers-container');
+    if (answersContainer) answersContainer.classList.add('sxng-super-ai-overview-container');
     const wrapper = box.closest('.answer');
     if (wrapper) wrapper.style.display = 'none';
     let isStreaming = false;
@@ -3016,7 +3016,7 @@ FRONTEND_JS_TEMPLATE = r"""
 
     __STREAM_FN_SIG__ {
         if (isStreaming) {
-            console.warn('[AI Answers] Stream already in progress, ignoring duplicate call');
+            console.warn('[Super AI Overview] Stream already in progress, ignoring duplicate call');
             return;
         }
         
@@ -3032,7 +3032,7 @@ FRONTEND_JS_TEMPLATE = r"""
             
             const bodyObj = { q: finalQ, lang: lang_init, context: ctx, tk: tk_init__STREAM_BODY__,
                                 urls: (urls || []).filter(function (x) { return typeof x === 'string' && x; }).slice(0, 200) };
-            const res = await fetch(script_root + '/ai-stream', {
+            const res = await fetch(script_root + '/super-ai-overview/stream', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(bodyObj),
@@ -3960,7 +3960,7 @@ FRONTEND_JS_TEMPLATE = r"""
             if (pageIsUnloading || !box || !box.isConnected || !data || !data.isConnected) {
                 return;
             }
-            console.error('[AI Answers] Fatal stream exception:', e);
+            console.error('[Super AI Overview] Fatal stream exception:', e);
             const errSpan = document.createElement('span');
             errSpan.style.cssText = 'color: #bf616a; font-weight: bold; display: block; margin-top: 0.5rem;';
             
@@ -4058,16 +4058,16 @@ class AnswerCache:
     """
 
     _SCHEMA = """
-        CREATE TABLE IF NOT EXISTS ai_answers (
+        CREATE TABLE IF NOT EXISTS super_ai_overview (
             key          TEXT PRIMARY KEY,
             answer       TEXT    NOT NULL,
             created_at   REAL    NOT NULL,
             accessed_at  REAL    NOT NULL DEFAULT 0,
             hits         INTEGER NOT NULL DEFAULT 0
         );
-        CREATE INDEX IF NOT EXISTS ix_ai_answers_created ON ai_answers (created_at);
-        CREATE INDEX IF NOT EXISTS ix_ai_answers_recent
-            ON ai_answers ((COALESCE(NULLIF(accessed_at, 0), created_at)));
+        CREATE INDEX IF NOT EXISTS ix_super_ai_overview_created ON super_ai_overview (created_at);
+        CREATE INDEX IF NOT EXISTS ix_super_ai_overview_recent
+            ON super_ai_overview ((COALESCE(NULLIF(accessed_at, 0), created_at)));
     """
 
     def __init__(self, path: str, ttl_sec: float, max_rows: int, enabled: bool = True):
@@ -4135,7 +4135,7 @@ class AnswerCache:
             self._ensure_schema()
             con = self._connect()
             cur = con.execute(
-                "SELECT answer, created_at FROM ai_answers "
+                "SELECT answer, created_at FROM super_ai_overview "
                 "WHERE key = ? AND created_at > ?",
                 (key, now - self.ttl_sec),
             )
@@ -4145,7 +4145,7 @@ class AnswerCache:
             # Touch the row so the capacity sweeper keeps answers people are
             # actually reading and drops the ones nobody asked for again.
             con.execute(
-                "UPDATE ai_answers SET accessed_at = ?, hits = hits + 1 WHERE key = ?",
+                "UPDATE super_ai_overview SET accessed_at = ?, hits = hits + 1 WHERE key = ?",
                 (now, key),
             )
             con.commit()
@@ -4195,7 +4195,7 @@ class AnswerCache:
             self._ensure_schema()
             con = self._connect()
             con.execute(
-                "INSERT OR REPLACE INTO ai_answers "
+                "INSERT OR REPLACE INTO super_ai_overview "
                 "(key, answer, created_at, accessed_at, hits) "
                 "VALUES (?, ?, ?, 0, 0)",
                 (key, answer, now),
@@ -4221,7 +4221,7 @@ class AnswerCache:
         try:
             self._ensure_schema()
             con = self._connect()
-            n = con.execute("DELETE FROM ai_answers WHERE key = ?", (key,)).rowcount
+            n = con.execute("DELETE FROM super_ai_overview WHERE key = ?", (key,)).rowcount
             con.commit()
             return n
         except Exception as exc:  # noqa: BLE001
@@ -4239,13 +4239,13 @@ class AnswerCache:
         re-read answer outranks one generated long ago and never looked at.
         """
         expired = con.execute(
-            "DELETE FROM ai_answers WHERE created_at <= ?", (now - self.ttl_sec,)
+            "DELETE FROM super_ai_overview WHERE created_at <= ?", (now - self.ttl_sec,)
         ).rowcount
         trimmed = 0
         if self.max_rows > 0:
             trimmed = con.execute(
-                "DELETE FROM ai_answers WHERE key NOT IN ("
-                "  SELECT key FROM ai_answers "
+                "DELETE FROM super_ai_overview WHERE key NOT IN ("
+                "  SELECT key FROM super_ai_overview "
                 "  ORDER BY COALESCE(NULLIF(accessed_at, 0), created_at) DESC LIMIT ?"
                 ")",
                 (self.max_rows,),
@@ -4254,7 +4254,7 @@ class AnswerCache:
             logger.info(
                 "%s: answer cache sweep dropped %d expired, %d over capacity (%d rows kept)",
                 PLUGIN_NAME, expired, trimmed,
-                con.execute("SELECT COUNT(*) FROM ai_answers").fetchone()[0],
+                con.execute("SELECT COUNT(*) FROM super_ai_overview").fetchone()[0],
             )
 
     def stats(self) -> dict:
@@ -4266,7 +4266,7 @@ class AnswerCache:
                 "SELECT COUNT(*) AS n, COALESCE(SUM(hits), 0) AS h, "
                 "MIN(created_at) AS oldest, MAX(created_at) AS newest, "
                 "SUM(CASE WHEN created_at <= ? THEN 1 ELSE 0 END) AS stale "
-                "FROM ai_answers",
+                "FROM super_ai_overview",
                 (now - self.ttl_sec,),
             ).fetchone()
             return {
@@ -4306,7 +4306,7 @@ def cache_key(query: str, lang: str) -> str:
         return ""
     lang_part = (lang or "all").strip().lower()
     digest = hashlib.sha256(f"{folded.casefold()}\x00{lang_part}".encode("utf-8")).hexdigest()
-    return f"aianswers:v1:{digest}"
+    return f"super_ai_overview:v1:{digest}"
 
 
 # Provider finish reasons meaning "this answer was cut short or suppressed".
@@ -4602,7 +4602,7 @@ if typing.TYPE_CHECKING:
     from . import PluginCfg
 
 class SXNGPlugin(Plugin):
-    id = "ai_answers"
+    id = "super_ai_overview"
 
     def __init__(self, plg_cfg: "PluginCfg"):
         super().__init__(plg_cfg)
@@ -4753,7 +4753,7 @@ class SXNGPlugin(Plugin):
         server_secret = settings.get('server', {}).get('secret_key', '')
         if not server_secret or server_secret == 'ultrasecretkey':
             logger.warning(f"{PLUGIN_NAME}: SearXNG server.secret_key is unset or default ('ultrasecretkey'); tokens are insecure!")
-        self.secret = hashlib.sha256(f"ai_answers_{server_secret}".encode()).hexdigest()
+        self.secret = hashlib.sha256(f"super_ai_overview_{server_secret}".encode()).hexdigest()
         
         # Server-side answer cache.  Enabled unless explicitly turned off: the
         # point of running a local model is to not generate the same answer
@@ -4781,7 +4781,7 @@ class SXNGPlugin(Plugin):
                     or settings.get('general', {}).get('data_path')
                     or os.getenv('__SEARXNG_DATA_PATH', '').strip()
                     or '/var/cache/searxng')
-        cache_dir = os.path.join(cache_dir, 'ai_answers')
+        cache_dir = os.path.join(cache_dir, 'super_ai_overview')
         try:
             os.makedirs(cache_dir, exist_ok=True)
         except OSError as exc:
@@ -4853,7 +4853,7 @@ class SXNGPlugin(Plugin):
     #
     # Rendered into SearXNG's own /preferences page rather than registered as a
     # preference, because the plugin API offers no way to do the latter (see the
-    # note above the helpers). Anchored on the AI Answers plugin's own fieldset,
+    # note above the helpers). Anchored on the Super AI Overview plugin's own fieldset,
     # which SearXNG already renders for the on/off row, so this sits directly
     # beneath it and reads as one group.
     #
@@ -4869,7 +4869,7 @@ class SXNGPlugin(Plugin):
     # states, not two; anything boolean-shaped would have to encode a lie.
 
     #: Unique to the plugin row SearXNG builds from PluginInfo.
-    _PREF_ANCHOR = b'id="plugin_labelledbyai_answers"'
+    _PREF_ANCHOR = b'id="plugin_labelledbysuper_ai_overview"'
     _PREF_ROW_END = b'</fieldset>'
 
     #: Display names for the dropdown, keyed by the values the server accepts.
@@ -4891,9 +4891,9 @@ class SXNGPlugin(Plugin):
     #: and the labels above, and resolve_thinking_effort guarantees the selected
     #: value is one of those five even from a hand-edited cookie.
     _PREF_ROW_TEMPLATE = (
-        '<fieldset><legend id="pref_sxng_ai_thinking">AI thinking</legend>'
-        '<div class="value"><select id="sxng-ai-thinking"'
-        ' aria-labelledby="pref_sxng_ai_thinking"'
+        '<fieldset><legend id="pref_sxng_super_ai_overview_thinking">AI thinking</legend>'
+        '<div class="value"><select id="sxng-super-ai-overview-thinking"'
+        ' aria-labelledby="pref_sxng_super_ai_overview_thinking"'
         ' aria-describedby="desc_sxng_ai_thinking">%s</select></div>'
         '<div class="description" id="desc_sxng_ai_thinking">'
         "How much the model may reason before answering. When it does, the answer"
@@ -4902,7 +4902,7 @@ class SXNGPlugin(Plugin):
         ' thought process cannot be replayed to someone who did not ask for'
         ' them.</div></fieldset>'
         '<script>(function(){'
-        'var s=document.getElementById("sxng-ai-thinking");'
+        'var s=document.getElementById("sxng-super-ai-overview-thinking");'
         'if(!s){return;}'
         's.addEventListener("change",function(){'
         'document.cookie="%s="+encodeURIComponent(s.value)+";path=/;max-age=31536000;SameSite=Lax";'
@@ -4986,11 +4986,11 @@ class SXNGPlugin(Plugin):
         # thinking toggle is injected into the rendered /preferences page.
         app.after_request(self._inject_thinking_preference)
 
-        @app.route('/ai-cached-answer', methods=['GET'])
-        def ai_cached_answer():
+        @app.route('/super-ai-overview/cached-answer', methods=['GET'])
+        def super_ai_overview_cached_answer():
             """Hand back a previously generated answer, or 404.
 
-            Read-only counterpart to /ai-stream: the page asks here first so a
+            Read-only counterpart to /super-ai-overview/stream: the page asks here first so a
             repeated search costs a sqlite lookup instead of a model call.  A
             404 is the ordinary miss -- the client treats it as "generate" and
             the user notices nothing beyond the wait they would have waited.
@@ -5032,11 +5032,11 @@ class SXNGPlugin(Plugin):
             # not become the thing that decides whether regeneration is
             # reachable.
             resp.headers['Cache-Control'] = 'private, no-store'
-            resp.headers['X-AI-Cache'] = 'hit'
+            resp.headers['X-Super-AI-Overview-Cache'] = 'hit'
             return resp
 
-        @app.route('/ai-auxiliary-search', methods=['POST'])
-        def ai_auxiliary_search():
+        @app.route('/super-ai-overview/auxiliary-search', methods=['POST'])
+        def super_ai_overview_auxiliary_search():
             if not self.api_key:
                 abort(403)
             
@@ -5106,8 +5106,8 @@ class SXNGPlugin(Plugin):
                 logger.error(f"{PLUGIN_NAME}: Aux search failed: {e}")
                 return jsonify({'results': [], 'error': 'Search failed'}), 500
 
-        @app.route('/ai-stream', methods=['POST'])
-        def handle_ai_stream():
+        @app.route('/super-ai-overview/stream', methods=['POST'])
+        def handle_super_ai_overview_stream():
             data = request.json or {}
             
             token = data.get('tk', '')
@@ -5885,7 +5885,7 @@ class SXNGPlugin(Plugin):
     def post_search(self, request: "SXNG_Request", search: "SearchWithPlugins") -> EngineResults:
         results = EngineResults()
         try:
-            if request and hasattr(request, 'headers') and request.headers.get('X-AI-Auxiliary'):
+            if request and hasattr(request, 'headers') and request.headers.get('X-Super-AI-Overview-Auxiliary'):
                 return results
 
             if request and request.form.get('format', 'html') != 'html':
@@ -6239,7 +6239,7 @@ class SXNGPlugin(Plugin):
                             opacity: 1;
                         }}
                         @media screen and (min-width: 50em) and (max-width: 79.75em) {{
-                            .center-alignment-yes #main_results #answers.sxng-ai-answers-container {{
+                            .center-alignment-yes #main_results #answers.sxng-super-ai-overview-container {{
                                 margin-inline-start: 3rem;
                             }}
                         }}
@@ -6250,7 +6250,7 @@ class SXNGPlugin(Plugin):
                         }}
                         /* Google's AI Overview sits flush on the page rather than
                            inside a card, so strip the chrome the theme puts on the
-                           container. The sxng-ai-answers-container class is added
+                           container. The sxng-super-ai-overview-container class is added
                            by our own script only when this box exists, so answer
                            cards from other plugins keep their background. */
                         /* Palette for the composer and title. Light values come from
@@ -6431,7 +6431,7 @@ class SXNGPlugin(Plugin):
                                     --sxng-cite-snip-font: #9ea0aa;
                             }}
                         }}
-                        #answers.sxng-ai-answers-container {{
+                        #answers.sxng-super-ai-overview-container {{
                             background: transparent;
                             border-radius: 0;
                             /* Matches .result exactly ("border-left:.2rem solid #0000;

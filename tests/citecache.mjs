@@ -37,12 +37,12 @@ const CACHED = 'Solar wind excites atmospheric gases [1]. Displays cluster near 
 const cacheBroken = false;
 const srv = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
-    if (u.pathname === '/ai-cached-answer') {
+    if (u.pathname === '/super-ai-overview/cached-answer') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ answer: CACHED, created_at: 1, age_sec: 1.0 }));
         return;
     }
-    if (u.pathname === '/ai-stream') {
+    if (u.pathname === '/super-ai-overview/stream') {
         /* Must never be reached: a cache hit should not spend a generation. */
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.end('STREAM_SHOULD_NOT_BE_CALLED');
@@ -64,7 +64,7 @@ const page = await browser.newPage();
 const errors = [], reqs = [];
 page.on('pageerror', e => errors.push(String(e)));
 page.on('request', r => reqs.push(r.url()));
-page.on('console', m => { if (m.type() === 'error' && !/ai-cached-answer|404 \(Not Found\)/.test(m.text())) errors.push('console: ' + m.text()); });
+page.on('console', m => { if (m.type() === 'error' && !/super-ai-overview\/cached-answer|404 \(Not Found\)/.test(m.text())) errors.push('console: ' + m.text()); });
 await page.setViewport({ width: 1100, height: 900 });
 await page.goto(`${base}/search?q=aurora&n=${Math.random()}`, { waitUntil: 'domcontentloaded' });
 
@@ -87,8 +87,8 @@ while (Date.now() - t0 < 20000) {
 }
 
 console.log('\n=== CACHE HIT PATH ===');
-ok(reqs.some(u => u.includes('/ai-cached-answer')), 'asked the cache first');
-ok(!reqs.some(u => u.includes('/ai-stream')), 'did NOT spend a generation on a cache hit');
+ok(reqs.some(u => u.includes('/super-ai-overview/cached-answer')), 'asked the cache first');
+ok(!reqs.some(u => u.includes('/super-ai-overview/stream')), 'did NOT spend a generation on a cache hit');
 ok(st && st.shown && st.len > 40, 'cached answer painted', JSON.stringify(st));
 
 const badges = await page.evaluate(() => [...document.querySelectorAll('.sxng-cite')].map(n => ({

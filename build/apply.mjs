@@ -111,7 +111,7 @@ const HELPERS = `                        // Draw an answer the server already ge
                                 const ctl = new AbortController();
                                 const timer = setTimeout(() => ctl.abort(), 2500);
                                 try {
-                                    const r = await fetch(script_root + '/ai-cached-answer?' + params.toString(),
+                                    const r = await fetch(script_root + '/super-ai-overview/cached-answer?' + params.toString(),
                                                          {signal: ctl.signal});
                                     if (!r.ok) return null;
                                     const j = await r.json();

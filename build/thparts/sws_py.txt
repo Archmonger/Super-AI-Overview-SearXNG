@@ -324,7 +324,7 @@ def _normalise_search_query(raw):
 def _run_self_search(plugin, query, request_obj, app_obj, lang, offset, exclude_urls):
     """Search through SearXNG itself and return ``(context, sources, count)``.
 
-    Deliberately the same code path as /ai-auxiliary-search -- SearchWithPlugins
+    Deliberately the same code path as /super-ai-overview/auxiliary-search -- SearchWithPlugins
     with the visitor's own disabled engines -- so a searched answer is built from
     the same normalised results the rest of the instance produces. Re-implementing
     against the public /search endpoint instead would bypass the visitor's

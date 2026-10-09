@@ -6,7 +6,7 @@
    overflow:hidden ancestor) or about the request bodies the widget really
    posts. None of that is observable in jsdom.
 
-   The stub server records each /ai-stream body, because the regenerate bug is
+   The stub server records each /super-ai-overview/stream body, because the regenerate bug is
    precisely a request-body bug: the old handler streamed the LAST user message
    instead of the initial query, and no DOM assertion can see that distinction
    once the answer has been drawn. */
@@ -43,7 +43,7 @@ const LONG = Array.from({ length: 45 }, (_, i) =>
    whatever the case asks for. `answers` is a queue so a regenerate is served a
    visibly different body than the initial generation. */
 async function scenario({ theme = 'light', collapsed = true, answers = [LONG], every = 60, delay = 0,
-                          /* Stored answers to hand back from /ai-cached-answer. Without a
+                          /* Stored answers to hand back from /super-ai-overview/cached-answer. Without a
                              real handler here the request falls through to the HTML branch,
                              r.json() throws inside the widget's try/catch, and the cached
                              render -- which has its own collapse and reveal code -- is never
@@ -54,13 +54,13 @@ async function scenario({ theme = 'light', collapsed = true, answers = [LONG], e
     const html = wrap(card, theme);
     const srv = http.createServer((req, res) => {
         const u = new URL(req.url, 'http://x');
-        if (u.pathname === '/ai-cached-answer') {
+        if (u.pathname === '/super-ai-overview/cached-answer') {
             if (!cached) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found'); return; }
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ answer: cached, created_at: Date.now() / 1000, age_sec: 1 }));
             return;
         }
-        if (u.pathname === '/ai-stream') {
+        if (u.pathname === '/super-ai-overview/stream') {
             let body = '';
             req.on('data', c => { body += c; });
             req.on('end', () => {
@@ -86,7 +86,7 @@ async function scenario({ theme = 'light', collapsed = true, answers = [LONG], e
             });
             return;
         }
-        if (u.pathname === '/ai-auxiliary-search') {
+        if (u.pathname === '/super-ai-overview/auxiliary-search') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end('{}');
             return;
@@ -98,7 +98,7 @@ async function scenario({ theme = 'light', collapsed = true, answers = [LONG], e
     const browser = await puppeteer.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] });
     const page = await browser.newPage();
     const errors = [];
-    /* A 404 from /ai-cached-answer is the route's documented MISS -- the client
+    /* A 404 from /super-ai-overview/cached-answer is the route's documented MISS -- the client
        treats it as "go generate" -- so it must not count as a page error, or every
        cold scenario in this suite fails on a healthy response. Scoped to that one
        route and to the resource-load message: a 404 from anywhere else, or any
@@ -110,7 +110,7 @@ async function scenario({ theme = 'light', collapsed = true, answers = [LONG], e
         if (m.type() !== 'error') return;
         const text = m.text();
         const url = (m.location() && m.location().url) || '';
-        if (/Failed to load resource/.test(text) && /\/ai-cached-answer\b/.test(url)) { noise.push(url); return; }
+        if (/Failed to load resource/.test(text) && /\/super-ai-overview\/cached-answer\b/.test(url)) { noise.push(url); return; }
         errors.push('console: ' + text + (url ? ' @ ' + url : ''));
     });
     await page.setViewport({ width: 1100, height: 900 });
@@ -561,7 +561,7 @@ console.log('\n=== 7. CSS CONTRACT ===');
     /* Same override every other suite uses (parts.mjs), so a mutated artifact can
        be pointed at this suite too. Hardcoding the path would have the CSS checks
        read the good file while the browser read the mutated one. */
-    const src = fs.readFileSync(process.env.SXA_PLUGIN || new URL('../ai_answers.py', import.meta.url), 'utf8')
+    const src = fs.readFileSync(process.env.SXA_PLUGIN || new URL('../super_ai_overview.py', import.meta.url), 'utf8')
         /* Two brace regimes coexist: INTERACTIVE_CSS is a plain string with SINGLE
            braces, while the sheet inside the html_payload f-string DOUBLES them.
            Normalising first lets one parser see both -- and it must run before the
@@ -627,7 +627,7 @@ console.log('\n=== 8. CACHED RENDER: SAME CLAMP AND ROW CONTRACT ===');
         return !!f && f.style.display === 'flex' && !!d && d.textContent.trim().length > 50;
     }, 20000);
     ok('the stored answer rendered without a model call', shown);
-    ok('and no /ai-stream was ever requested',
+    ok('and no /super-ai-overview/stream was ever requested',
        s.reqs.length === 0, JSON.stringify(s.reqs.map(r => r.q)));
     const c = await s.page.evaluate(() => {
         const w = document.getElementById('sxng-answer-wrap');

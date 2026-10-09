@@ -37,7 +37,7 @@ const onlyLine = (needle, label) => {
 
 /* ---- 1. module-level block: constants, schema, probe, search ---- */
 const pyBlock = fs.readFileSync('thparts/sws_py.txt', 'utf8').replace(/\n+$/, '');
-const anchorPluginName = onlyLine('PLUGIN_NAME = "AI Answers"', 'PLUGIN_NAME');
+const anchorPluginName = onlyLine('PLUGIN_NAME = "Super AI Overview"', 'PLUGIN_NAME');
 lines.splice(anchorPluginName, 0, ...pyBlock.split('\n'), '');
 src = lines.join('\n');
 

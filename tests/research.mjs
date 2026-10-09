@@ -49,7 +49,7 @@ const PAUSE_MS = 1500;
    a regression in the other. */
 function serve({ chunks, hits = { n: 0, bodies: [] }, delay = 6, theme = 'theme-dark' }) {
     const srv = http.createServer((req, res) => {
-        if (req.method === 'POST' && req.url.startsWith('/ai-stream')) {
+        if (req.method === 'POST' && req.url.startsWith('/super-ai-overview/stream')) {
             hits.n++;
             let raw = '';
             req.on('data', d => { raw += d; });
@@ -76,7 +76,7 @@ function serve({ chunks, hits = { n: 0, bodies: [] }, delay = 6, theme = 'theme-
             });
             return;
         }
-        if (req.url.startsWith('/ai-cached-answer')) { res.writeHead(404); return res.end('gone'); }
+        if (req.url.startsWith('/super-ai-overview/cached-answer')) { res.writeHead(404); return res.end('gone'); }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(WRAP(cardHtml({ context: 'ctx' }), theme));
     });

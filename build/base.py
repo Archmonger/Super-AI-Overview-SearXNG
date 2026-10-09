@@ -42,7 +42,7 @@ def _get_streaming_connection(url: str):
 
 
 
-PLUGIN_NAME = "AI Answers"
+PLUGIN_NAME = "Super AI Overview"
 DEFAULT_TABS = "general,science,it,news"
 
 #: Defaults for the knobs an operator may leave unset.  Named rather than
@@ -1198,7 +1198,7 @@ INTERACTIVE_JS = r'''
                                 const synthesized = synthesizeQuery(q_init, val);
                                 let auxContext = null;
                                 try {
-                                    const auxData = await fetch(script_root + '/ai-auxiliary-search', {
+                                    const auxData = await fetch(script_root + '/super-ai-overview/auxiliary-search', {
                                         method: 'POST',
                                         headers: {'Content-Type': 'application/json'},
                                         body: JSON.stringify({query: synthesized, lang: lang_init, offset: urls.length, tk: tk_init})
@@ -1261,7 +1261,7 @@ FRONTEND_JS_TEMPLATE = r"""
     const data = document.getElementById('sxng-stream-data');
     const answerWrap = document.getElementById('sxng-answer-wrap');
     const answersContainer = box.closest('#answers');
-    if (answersContainer) answersContainer.classList.add('sxng-ai-answers-container');
+    if (answersContainer) answersContainer.classList.add('sxng-super-ai-overview-container');
     const wrapper = box.closest('.answer');
     if (wrapper) wrapper.style.display = 'none';
     let restored = false;
@@ -1337,7 +1337,7 @@ FRONTEND_JS_TEMPLATE = r"""
 
     __STREAM_FN_SIG__ {
         if (isStreaming) {
-            console.warn('[AI Answers] Stream already in progress, ignoring duplicate call');
+            console.warn('[Super AI Overview] Stream already in progress, ignoring duplicate call');
             return;
         }
         
@@ -1352,7 +1352,7 @@ FRONTEND_JS_TEMPLATE = r"""
             const finalQ = __STREAM_Q__;
             
             const bodyObj = { q: finalQ, lang: lang_init, context: ctx, tk: tk_init__STREAM_BODY__ };
-            const res = await fetch(script_root + '/ai-stream', {
+            const res = await fetch(script_root + '/super-ai-overview/stream', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(bodyObj),
@@ -1978,7 +1978,7 @@ FRONTEND_JS_TEMPLATE = r"""
             if (pageIsUnloading || !box || !box.isConnected || !data || !data.isConnected) {
                 return;
             }
-            console.error('[AI Answers] Fatal stream exception:', e);
+            console.error('[Super AI Overview] Fatal stream exception:', e);
             const errSpan = document.createElement('span');
             errSpan.style.cssText = 'color: #bf616a; font-weight: bold; display: block; margin-top: 0.5rem;';
             
@@ -2010,7 +2010,7 @@ if typing.TYPE_CHECKING:
     from . import PluginCfg
 
 class SXNGPlugin(Plugin):
-    id = "ai_answers"
+    id = "super_ai_overview"
 
     def __init__(self, plg_cfg: "PluginCfg"):
         super().__init__(plg_cfg)
@@ -2119,7 +2119,7 @@ class SXNGPlugin(Plugin):
         server_secret = settings.get('server', {}).get('secret_key', '')
         if not server_secret or server_secret == 'ultrasecretkey':
             logger.warning(f"{PLUGIN_NAME}: SearXNG server.secret_key is unset or default ('ultrasecretkey'); tokens are insecure!")
-        self.secret = hashlib.sha256(f"ai_answers_{server_secret}".encode()).hexdigest()
+        self.secret = hashlib.sha256(f"super_ai_overview_{server_secret}".encode()).hexdigest()
         
 
         if not self.api_key:
@@ -2177,8 +2177,8 @@ class SXNGPlugin(Plugin):
         if not self.provider:
             return
 
-        @app.route('/ai-auxiliary-search', methods=['POST'])
-        def ai_auxiliary_search():
+        @app.route('/super-ai-overview/auxiliary-search', methods=['POST'])
+        def super_ai_overview_auxiliary_search():
             if not self.api_key:
                 abort(403)
             
@@ -2245,8 +2245,8 @@ class SXNGPlugin(Plugin):
                 logger.error(f"{PLUGIN_NAME}: Aux search failed: {e}")
                 return jsonify({'results': [], 'error': 'Search failed'}), 500
 
-        @app.route('/ai-stream', methods=['POST'])
-        def handle_ai_stream():
+        @app.route('/super-ai-overview/stream', methods=['POST'])
+        def handle_super_ai_overview_stream():
             data = request.json or {}
             
             token = data.get('tk', '')
@@ -2581,7 +2581,7 @@ class SXNGPlugin(Plugin):
     def post_search(self, request: "SXNG_Request", search: "SearchWithPlugins") -> EngineResults:
         results = EngineResults()
         try:
-            if request and hasattr(request, 'headers') and request.headers.get('X-AI-Auxiliary'):
+            if request and hasattr(request, 'headers') and request.headers.get('X-Super-AI-Overview-Auxiliary'):
                 return results
 
             if request and request.form.get('format', 'html') != 'html':
@@ -2927,7 +2927,7 @@ class SXNGPlugin(Plugin):
                             opacity: 1;
                         }}
                         @media screen and (min-width: 50em) and (max-width: 79.75em) {{
-                            .center-alignment-yes #main_results #answers.sxng-ai-answers-container {{
+                            .center-alignment-yes #main_results #answers.sxng-super-ai-overview-container {{
                                 margin-inline-start: 3rem;
                             }}
                         }}
@@ -2938,7 +2938,7 @@ class SXNGPlugin(Plugin):
                         }}
                         /* Google's AI Overview sits flush on the page rather than
                            inside a card, so strip the chrome the theme puts on the
-                           container. The sxng-ai-answers-container class is added
+                           container. The sxng-super-ai-overview-container class is added
                            by our own script only when this box exists, so answer
                            cards from other plugins keep their background. */
                         /* Palette for the composer and title. Light values come from
@@ -3036,7 +3036,7 @@ class SXNGPlugin(Plugin):
                                 --sxng-user-fg: #dfe4f2;
                             }}
                         }}
-                        #answers.sxng-ai-answers-container {{
+                        #answers.sxng-super-ai-overview-container {{
                             background: transparent;
                             border-radius: 0;
                             /* Matches .result exactly ("border-left:.2rem solid #0000;

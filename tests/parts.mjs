@@ -1,6 +1,6 @@
 import fs from 'fs';
 import vm from 'node:vm';
-const PLUGIN_PATH = process.env.SXA_PLUGIN || new URL('../ai_answers.py', import.meta.url).pathname;
+const PLUGIN_PATH = process.env.SXA_PLUGIN || new URL('../super_ai_overview.py', import.meta.url).pathname;
 const src = fs.readFileSync(PLUGIN_PATH, 'utf8');
 export function pyStr(marker, closer = "\n'''") {
     const a = src.indexOf(marker); if (a < 0) throw new Error('missing ' + marker);

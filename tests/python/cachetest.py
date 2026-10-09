@@ -11,7 +11,7 @@ import json, os, re, sqlite3, sys, tempfile, threading, time, hashlib, typing
 # Test the file under test, not a scratch copy of it: an ad-hoc copy drifts
 # silently and can certify code that is no longer deployed. Default to the real
 # plugin path; accept a path argument for CI or a local checkout.
-DEFAULT_PLUGIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "ai_answers.py")
+DEFAULT_PLUGIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "super_ai_overview.py")
 src = open(sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PLUGIN).read()
 lines = src.split("\n")
 start = next(i for i, l in enumerate(lines) if l == "# Server-side answer cache")
@@ -96,7 +96,7 @@ c.put("regen q", "all", "FIRST answer")
 c.put("regen q", "all", "SECOND answer after regenerate")
 check("regenerate overwrites", c.get("regen q", "all")["answer"] == "SECOND answer after regenerate",
       c.get("regen q", "all"))
-rows = sqlite3.connect(db).execute("SELECT COUNT(*) FROM ai_answers WHERE key=?", (cache_key("regen q", "all"),)).fetchone()[0]
+rows = sqlite3.connect(db).execute("SELECT COUNT(*) FROM super_ai_overview WHERE key=?", (cache_key("regen q", "all"),)).fetchone()[0]
 check("overwrite is one row not two", rows == 1, rows)
 
 # --- invalidate ------------------------------------------------------
@@ -108,14 +108,14 @@ check("invalidate missing = 0", c.invalidate("never stored", "all") == 0)
 c.put("stale q", "all", "old answer")
 con = sqlite3.connect(db)
 stale_ts = time.time() - (4 * 86400)   # 4 days ago, past the 3-day TTL
-con.execute("UPDATE ai_answers SET created_at=? WHERE key=?", (stale_ts, cache_key("stale q", "all")))
+con.execute("UPDATE super_ai_overview SET created_at=? WHERE key=?", (stale_ts, cache_key("stale q", "all")))
 con.commit(); con.close()
 check("expired entry not served", c.get("stale q", "all") is None, "TTL read guard failed")
 fresh = c.put("fresh q", "all", "new answer")
 check("fresh still served", c.get("fresh q", "all")["answer"] == "new answer", fresh)
 # boundary: 2 days is inside the window
 con = sqlite3.connect(db)
-con.execute("UPDATE ai_answers SET created_at=? WHERE key=?",
+con.execute("UPDATE super_ai_overview SET created_at=? WHERE key=?",
             (time.time() - 2 * 86400, cache_key("fresh q", "all")))
 con.commit(); con.close()
 check("2 days is inside TTL", c.get("fresh q", "all") is not None)
@@ -125,7 +125,7 @@ db2 = os.path.join(tmp, "cap.sqlite3")
 c2 = AnswerCache(db2, ttl_sec=86400, max_rows=5, enabled=True)
 for i in range(9):
     c2.put(f"capq {i}", "all", f"answer {i}")
-n = sqlite3.connect(db2).execute("SELECT COUNT(*) FROM ai_answers").fetchone()[0]
+n = sqlite3.connect(db2).execute("SELECT COUNT(*) FROM super_ai_overview").fetchone()[0]
 check("row cap enforced", n == 5, n)
 newest = c2.get("capq 8", "all")
 oldest = c2.get("capq 0", "all")
@@ -144,7 +144,7 @@ check("touched oldest row survives", c2.get("capq 4", "all") is not None,
       {i: (c2.get(f"capq {i}", "all") is not None) for i in range(11)})
 check("accessed_at actually bumped",
       sqlite3.connect(db2).execute(
-          "SELECT accessed_at > created_at FROM ai_answers WHERE key=?",
+          "SELECT accessed_at > created_at FROM super_ai_overview WHERE key=?",
           (cache_key("capq 4", "all"),)).fetchone()[0] == 1)
 kept_after = [i for i in range(11) if c2.get(f"capq {i}", "all") is not None]
 check("cap still exactly 5", len(kept_after) == 5, kept_after)
@@ -192,12 +192,12 @@ def worker(tid):
 ts = [threading.Thread(target=worker, args=(t,)) for t in range(8)]
 [t.start() for t in ts]; [t.join() for t in ts]
 check("no thread errors", not errs, errs[:3])
-n6 = sqlite3.connect(db6).execute("SELECT COUNT(*) FROM ai_answers").fetchone()[0]
+n6 = sqlite3.connect(db6).execute("SELECT COUNT(*) FROM super_ai_overview").fetchone()[0]
 # 5 query-groups x 12 distinct queries = 60 distinct keys; the point of the
 # check is that concurrent writers neither crash nor lose/duplicate rows.
 check("threaded writes all landed", n6 == 60, n6)
 dupes = sqlite3.connect(db6).execute(
-    "SELECT key, COUNT(*) c FROM ai_answers GROUP BY key HAVING c > 1").fetchall()
+    "SELECT key, COUNT(*) c FROM super_ai_overview GROUP BY key HAVING c > 1").fetchall()
 check("no duplicate rows under contention", dupes == [], dupes[:3])
 check("threaded read still sane", c6.get("t0 shared q 0", "all") is not None)
 

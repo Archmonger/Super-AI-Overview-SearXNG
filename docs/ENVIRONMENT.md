@@ -261,7 +261,7 @@ for the whole TTL is the failure mode this gate prevents.
 ## Not exposed as variables
 
 - `TOKEN_EXPIRY_SEC` (3600) -- lifetime of the HMAC token required by
-  `/ai-stream` and `/ai-auxiliary-search`.
+  `/super-ai-overview/stream` and `/super-ai-overview/auxiliary-search`.
 - `STREAM_TIMEOUT_SEC` (60), `STREAM_CHUNK_SIZE` (512).
 - `CITATION_SNIPPET_CHARS` (220) and the 120-character title cap, which bound the
   citation payload on every search page.

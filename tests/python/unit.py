@@ -1,9 +1,9 @@
 import re, importlib.util, sys, types, os
 # Load the plugin module the way the other host suites do: import the file as a
 # module and reach the functions, without needing a SearXNG app.
-spec = importlib.util.spec_from_file_location("ai_answers_mod", sys.argv[1])
+spec = importlib.util.spec_from_file_location("super_ai_overview_mod", sys.argv[1])
 m = importlib.util.module_from_spec(spec)
-sys.modules["ai_answers_mod"] = m
+sys.modules["super_ai_overview_mod"] = m
 spec.loader.exec_module(m)
 
 P, F = 0, 0

@@ -14,10 +14,10 @@ function sub(a, b, l, e = 1) {
 // `self.system_prompt = os.getenv('LLM_SYSTEM_PROMPT', ...)` line: that read was
 // removed when the prompt moved into the source as SYSTEM_PROMPT, and this
 // anchor is stable regardless of what the config parser above it looks like.
-sub(`        self.secret = hashlib.sha256(f"ai_answers_{server_secret}".encode()).hexdigest()
+sub(`        self.secret = hashlib.sha256(f"super_ai_overview_{server_secret}".encode()).hexdigest()
         
 `,
-`        self.secret = hashlib.sha256(f"ai_answers_{server_secret}".encode()).hexdigest()
+`        self.secret = hashlib.sha256(f"super_ai_overview_{server_secret}".encode()).hexdigest()
         
         # Server-side answer cache.  Enabled unless explicitly turned off: the
         # point of running a local model is to not generate the same answer
@@ -45,7 +45,7 @@ sub(`        self.secret = hashlib.sha256(f"ai_answers_{server_secret}".encode()
                     or settings.get('general', {}).get('data_path')
                     or os.getenv('__SEARXNG_DATA_PATH', '').strip()
                     or '/var/cache/searxng')
-        cache_dir = os.path.join(cache_dir, 'ai_answers')
+        cache_dir = os.path.join(cache_dir, 'super_ai_overview')
         try:
             os.makedirs(cache_dir, exist_ok=True)
         except OSError as exc:
@@ -63,7 +63,7 @@ sub(`        self.secret = hashlib.sha256(f"ai_answers_{server_secret}".encode()
             logger.info(f"{PLUGIN_NAME}: answer cache disabled")
 `, 'cache-init');
 
-// --------------------------------------- 2. finish-reason box in /ai-stream
+// --------------------------------------- 2. finish-reason box in /super-ai-overview/stream
 sub(`            context_text = data.get('context', '')
             prev_answer = (data.get('prev_answer') or '')[-4000:]
 `,
@@ -169,11 +169,11 @@ sub(`    def init(self, app):
         if not self.provider:
             return
 
-        @app.route('/ai-cached-answer', methods=['GET'])
-        def ai_cached_answer():
+        @app.route('/super-ai-overview/cached-answer', methods=['GET'])
+        def super_ai_overview_cached_answer():
             \"\"\"Hand back a previously generated answer, or 404.
 
-            Read-only counterpart to /ai-stream: the page asks here first so a
+            Read-only counterpart to /super-ai-overview/stream: the page asks here first so a
             repeated search costs a sqlite lookup instead of a model call.  A
             404 is the ordinary miss -- the client treats it as "generate" and
             the user notices nothing beyond the wait they would have waited.
@@ -211,13 +211,13 @@ sub(`    def init(self, app):
             # not become the thing that decides whether regeneration is
             # reachable.
             resp.headers['Cache-Control'] = 'private, no-store'
-            resp.headers['X-AI-Cache'] = 'hit'
+            resp.headers['X-Super-AI-Overview-Cache'] = 'hit'
             return resp
 `, 'read-route');
 
 fs.writeFileSync('live.py', S);
 console.log('\nbytes ->', S.length);
-for (const k of ['self.cache = AnswerCache', 'cache_worthy', 'stream_status', 'ai-cached-answer', 'def caching', 'def cache_answer', 'LLM_CACHE_TTL_DAYS']) {
+for (const k of ['self.cache = AnswerCache', 'cache_worthy', 'stream_status', 'super-ai-overview/cached-answer', 'def caching', 'def cache_answer', 'LLM_CACHE_TTL_DAYS']) {
   const n = S.split(k).length - 1;
   console.log(`  ${k}: ${n}`);
   if (n === 0) { console.log('FAIL missing ' + k); process.exit(1); }

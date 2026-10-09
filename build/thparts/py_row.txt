@@ -2,7 +2,7 @@
     #
     # Rendered into SearXNG's own /preferences page rather than registered as a
     # preference, because the plugin API offers no way to do the latter (see the
-    # note above the helpers). Anchored on the AI Answers plugin's own fieldset,
+    # note above the helpers). Anchored on the Super AI Overview plugin's own fieldset,
     # which SearXNG already renders for the on/off row, so this sits directly
     # beneath it and reads as one group.
     #
@@ -18,7 +18,7 @@
     # states, not two; anything boolean-shaped would have to encode a lie.
 
     #: Unique to the plugin row SearXNG builds from PluginInfo.
-    _PREF_ANCHOR = b'id="plugin_labelledbyai_answers"'
+    _PREF_ANCHOR = b'id="plugin_labelledbysuper_ai_overview"'
     _PREF_ROW_END = b'</fieldset>'
 
     #: Display names for the dropdown, keyed by the values the server accepts.
@@ -40,9 +40,9 @@
     #: and the labels above, and resolve_thinking_effort guarantees the selected
     #: value is one of those five even from a hand-edited cookie.
     _PREF_ROW_TEMPLATE = (
-        '<fieldset><legend id="pref_sxng_ai_thinking">AI thinking</legend>'
-        '<div class="value"><select id="sxng-ai-thinking"'
-        ' aria-labelledby="pref_sxng_ai_thinking"'
+        '<fieldset><legend id="pref_sxng_super_ai_overview_thinking">AI thinking</legend>'
+        '<div class="value"><select id="sxng-super-ai-overview-thinking"'
+        ' aria-labelledby="pref_sxng_super_ai_overview_thinking"'
         ' aria-describedby="desc_sxng_ai_thinking">%s</select></div>'
         '<div class="description" id="desc_sxng_ai_thinking">'
         "How much the model may reason before answering. When it does, the answer"
@@ -51,7 +51,7 @@
         ' thought process cannot be replayed to someone who did not ask for'
         ' them.</div></fieldset>'
         '<script>(function(){'
-        'var s=document.getElementById("sxng-ai-thinking");'
+        'var s=document.getElementById("sxng-super-ai-overview-thinking");'
         'if(!s){return;}'
         's.addEventListener("change",function(){'
         'document.cookie="%s="+encodeURIComponent(s.value)+";path=/;max-age=31536000;SameSite=Lax";'

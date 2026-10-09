@@ -32,7 +32,7 @@ let pass = 0, fail = 0;
 const ok = (c, m, e = '') => { if (c) { pass++; console.log('  PASS ' + m); } else { fail++; console.log('  FAIL ' + m + (e ? ' :: ' + e : '')); } };
 
 const SRC = fs.readFileSync(process.env.SXA_PLUGIN
-    || new URL('../ai_answers.py', import.meta.url).pathname, 'utf8');
+    || new URL('../super_ai_overview.py', import.meta.url).pathname, 'utf8');
 const toks = [...SRC.matchAll(/streamBuffer\.indexOf\('([^']+)'\)/g)].map(m => m[1]);
 if (toks.length < 2) { console.log('FATAL: could not recover reasoning tokens from source'); process.exit(1); }
 const [OPEN, CLOSE] = toks;

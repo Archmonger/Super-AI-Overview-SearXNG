@@ -37,7 +37,7 @@ async function withCard(answer, theme = 'light', extra = {}) {
        a token rename pass here and break in the real page. */
     const html = wrap(card, theme);
     const srv = http.createServer((req, res) => {
-        if (req.url.startsWith('/ai-stream')) {
+        if (req.url.startsWith('/super-ai-overview/stream')) {
             res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
             const n = extra.every || 17;
             for (let i = 0; i < answer.length; i += n) res.write(answer.slice(i, i + n));
@@ -333,7 +333,7 @@ console.log('\n=== XSS ===');
     const card = cardHtml({ context: 'ctx', urls: [evil[0].u, evil[1].u], sources: evil });
     const html = wrap(card, 'light');
     const srv = http.createServer((req, res) => {
-        if (req.url.startsWith('/ai-stream')) { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('Poison [1] and [2].'); res.end(); return; }
+        if (req.url.startsWith('/super-ai-overview/stream')) { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('Poison [1] and [2].'); res.end(); return; }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(html);
     });
     await new Promise(r => srv.listen(0, '127.0.0.1', r));

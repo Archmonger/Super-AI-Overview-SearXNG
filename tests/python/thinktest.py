@@ -54,7 +54,7 @@ for _k in CONTROLLED:
 os.environ.update(BASE_ENV)
 
 PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), '..', '..', 'ai_answers.py')
+    os.path.dirname(os.path.abspath(__file__)), '..', '..', 'super_ai_overview.py')
 spec = importlib.util.spec_from_file_location("think_plg", PATH)
 m = importlib.util.module_from_spec(spec)
 sys.modules["think_plg"] = m
@@ -98,7 +98,7 @@ def _preferences_stub():
     # would silently never appear.
     from flask import make_response
     return make_response(('<html><body>'
-                          '<fieldset><legend id="plugin_labelledbyai_answers">AI Answers</legend>'
+                          '<fieldset><legend id="plugin_labelledbysuper_ai_overview">Super AI Overview</legend>'
                           '<div class="value">plugin toggle</div></fieldset>'
                           '<fieldset><legend>Unrelated</legend><div class="value">other</div></fieldset>'
                           '</body></html>'), 200, {'Content-Type': 'text/html; charset=utf-8'})
@@ -276,7 +276,7 @@ def new_plugin(**env):
     finally:
         sys.stdout = _o
     p.secret = hashlib.sha256(
-        f"ai_answers_{searx.settings['server']['secret_key']}".encode()).hexdigest()
+        f"super_ai_overview_{searx.settings['server']['secret_key']}".encode()).hexdigest()
     p.active = True
     p.log = m.logger
     return p
@@ -310,13 +310,13 @@ def make_client(cookie=None):
 
 
 def stream_post(client, payload):
-    r = client.post('/ai-stream', json=dict(payload, tk=sign()), headers=LANG)
+    r = client.post('/super-ai-overview/stream', json=dict(payload, tk=sign()), headers=LANG)
     return r.status_code, b''.join(r.response).decode('utf-8', 'replace')
 
 
 def cached_get(client, query, lang):
-    """Hit the read path. /ai-stream never reads the store; this route does."""
-    r = client.get('/ai-cached-answer',
+    """Hit the read path. /super-ai-overview/stream never reads the store; this route does."""
+    r = client.get('/super-ai-overview/cached-answer',
                    query_string={'q': query, 'lang': lang, 'tk': sign()},
                    headers=LANG)
     return r.status_code, r
@@ -578,10 +578,10 @@ try:
 
     code_p, html_p = prefs()
     ck("the page renders", code_p == 200, code_p)
-    ck("the control was injected", 'id="sxng-ai-thinking"' in html_p, html_p[:120])
-    region = html_p[html_p.find('id="sxng-ai-thinking"'):][:900] if 'sxng-ai-thinking' in html_p else ''
+    ck("the control was injected", 'id="sxng-super-ai-overview-thinking"' in html_p, html_p[:120])
+    region = html_p[html_p.find('id="sxng-super-ai-overview-thinking"'):][:900] if 'sxng-super-ai-overview-thinking' in html_p else ''
     ck("it is a select, not a checkbox",
-       '<select id="sxng-ai-thinking"' in html_p and 'checkbox-onoff' not in region, region[:200])
+       '<select id="sxng-super-ai-overview-thinking"' in html_p and 'checkbox-onoff' not in region, region[:200])
     for lvl in ('none', 'unset', 'low', 'medium', 'high'):
         ck("option %s is offered" % lvl, 'value="%s"' % lvl in region, region[:400])
     ck("exactly one option is selected",
@@ -590,33 +590,33 @@ try:
        'value="unset" selected="selected"' in region, re.findall(r'<option[^>]*>', region))
     for lvl in EXPLICIT + ('none',):
         _c, html_l = prefs(lvl)
-        reg_l = html_l[html_l.find('id="sxng-ai-thinking"'):][:900]
+        reg_l = html_l[html_l.find('id="sxng-super-ai-overview-thinking"'):][:900]
         ck("cookie %s selects its own option" % lvl,
            'value="%s" selected="selected"' % lvl in reg_l,
            re.findall(r'<option[^>]*selected[^>]*>', reg_l))
     _c, html_junk = prefs('not-a-real-effort')
-    reg_j = html_junk[html_junk.find('id="sxng-ai-thinking"'):][:900]
+    reg_j = html_junk[html_junk.find('id="sxng-super-ai-overview-thinking"'):][:900]
     ck("a hand-edited cookie cannot leave the control with nothing selected",
        'value="unset" selected="selected"' in reg_j,
        re.findall(r'<option[^>]*selected[^>]*>', reg_j))
     plg.thinking_effort = 'high'
     _c, html_def = prefs()
-    reg_d = html_def[html_def.find('id="sxng-ai-thinking"'):][:900]
+    reg_d = html_def[html_def.find('id="sxng-super-ai-overview-thinking"'):][:900]
     ck("the control reflects a non-default deployment setting",
        'value="high" selected="selected"' in reg_d,
        re.findall(r'<option[^>]*selected[^>]*>', reg_d))
     plg.thinking_effort = 'unset'
     _c, html_once = prefs('low')
     ck("the control is injected once, not stacked",
-       html_once.count('id="sxng-ai-thinking"') == 1, html_once.count('id="sxng-ai-thinking"'))
+       html_once.count('id="sxng-super-ai-overview-thinking"') == 1, html_once.count('id="sxng-super-ai-overview-thinking"'))
     ck("the change handler writes the cookie",
        'sxng_ai_thinking=' in html_once and 'addEventListener' in html_once)
     ck("nothing from the request is interpolated into the markup",
        'not-a-real-effort' not in html_junk)
     # Position matters as much as presence: the row belongs under the plugin's own
     # fieldset, not floating at the end of the page or inside an unrelated group.
-    anchor_at = html_p.find('plugin_labelledbyai_answers')
-    insert_at = html_p.find('id="sxng-ai-thinking"')
+    anchor_at = html_p.find('plugin_labelledbysuper_ai_overview')
+    insert_at = html_p.find('id="sxng-super-ai-overview-thinking"')
     unrelated_at = html_p.find('Unrelated')
     ck("the control sits between the plugin row and the next fieldset",
        -1 < anchor_at < insert_at < unrelated_at, (anchor_at, insert_at, unrelated_at))

@@ -6,7 +6,7 @@ import puppeteer from 'puppeteer';
 import { cardHtml } from './parts.mjs';
 
 const PORT = 18911;
-let generations = 0;         // times /ai-stream was actually served a new answer
+let generations = 0;         // times /super-ai-overview/stream was actually served a new answer
 let cachedReads = 0;
 let served = {};             // key -> {answer, created_at}
 let streamDelay = 0;
@@ -28,7 +28,7 @@ server.on('request', (req, res) => {
     res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' });
     return res.end();
   }
-  if (u.pathname === '/ai-cached-answer') {
+  if (u.pathname === '/super-ai-overview/cached-answer') {
     if (cacheBroken) { res.writeHead(500, {'Content-Type':'text/plain'}); return res.end('boom'); }
     if (!cacheEnabled) return rest(req, res, 404, 'not found');
     cachedReads++;
@@ -38,7 +38,7 @@ server.on('request', (req, res) => {
     if (!hit) return rest(req, res, 404, 'not found');
     return rest(req, res, 200, JSON.stringify({ answer: hit.answer, created_at: hit.created_at, age_sec: 1.0 }), 'application/json');
   }
-  if (u.pathname === '/ai-stream') {
+  if (u.pathname === '/super-ai-overview/stream') {
     let b = '';
     req.on('data', d => b += d);
     req.on('end', async () => {
