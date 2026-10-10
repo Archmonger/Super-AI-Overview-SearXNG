@@ -177,8 +177,11 @@ npm install && npm run test     # 17 deterministic suites
   reading `(unknown)` whose hover menu says the search returned no source, and
   names the engine failure when SearXNG recorded one (`wikipedia: HTTP 429`). The
   claim keeps its affordance; the markup noise is gone.
-- Two citation shapes stay unmerged on purpose, because merging them would risk
-  deleting characters the reader can see: markers separated by an emphasis
-  delimiter (`**[1]** **[2]**`), and markers separated by a semicolon or by any
-  prose. Neither appeared in a corpus of 46 real answers; the comma form that
-  did (`[5], [22]`) is merged.
+- Two citation shapes stay unmerged on purpose, because merging them would delete
+  characters the reader can see: markers separated by prose (`sells 5% [1], ships
+  10% [2]`), and markers separated by a semicolon, an em dash, or parentheses.
+  Everything a reader cannot see is chrome and does merge -- whitespace, a lone
+  comma (`[5], [22]`), and emphasis wrappers holding nothing but a badge
+  (`**[1]** **[2]**`). Those three were the whole of the observed problem: across
+  59 live answers the comma was the only separator that occurred, and the bold
+  pair is what `(github.com) (taskade.com)` actually was.

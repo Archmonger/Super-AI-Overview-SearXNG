@@ -517,8 +517,9 @@ SYSTEM_PROMPT = (
         "query. A markdown horizontal line `---` is used to separate the first section from the additional "
         "section(s). Each additional section shall have a markdown formatted header and markdown formatted "
         "content. Cite one claim with one bracketed list: write `[3, 7]`, never `[3], [7]` and never `[3] [7]`. "
-        "Two separate markers on one sentence read as two unrelated sources bolted onto it, and the comma "
-        "between them survives as visible punctuation. One claim, one bracket. Styling and layout rules above "
+        "One bracket is the canonical form -- it survives copy-and-paste and a follow-up turn intact, and it "
+        "still reads as one citation anywhere the page cannot merge markers for you. One claim, one bracket. "
+        "Styling and layout rules above "
         "only applies to your first response. You have freedom to "
         "style your follow-up responses in any manner; typically follow-up response will follow "
         "conversational layout and use markdown when needed."
@@ -1169,7 +1170,18 @@ CITATION_HELPER_JS = r'''
                             round-trip to the model as "[1]" on follow-ups.
                         ============================================================================ */
 
-                        const CITE_MARKER_RX = /\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/g;
+                        /* Three digits, not two. A follow-up turn asks /auxiliary-search
+                           with offset = urls.length and the server re-numbers from there, so
+                           a third turn cites [91] and a fourth [121]; the self-search loop
+                           adds up to 36 more on top. Cap the pattern at two and every one of
+                           those markers falls through the tokenizer as ordinary prose -- the
+                           literal "[121]" the reader was meant to never see. The server's own
+                           re.findall(r'\[(\d+)\]') has never capped the width, so the client
+                           was the only place that disagreed.
+                           Three is enough and is not greedy: 30 page results + 5 follow-up
+                           turns + one tool loop peaks near 160, and a four-digit group is a
+                           year or an IP octet in brackets, which must stay text. */
+                        const CITE_MARKER_RX = /\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]/g;
 
                         /* A lone comma between two markers is list punctuation, not a
                            second claim, so the pair belongs in one badge. Shared by
@@ -1998,7 +2010,14 @@ CITATION_HELPER_JS = r'''
                                         i += lm[0].length;
                                         continue;
                                     }
-                                    const cm = /^\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/.exec(text.slice(i));
+                                    /* Width must match CITE_MARKER_RX exactly; see the note
+                                       there for why three digits and not two. Two grammars
+                                       that disagree is how a marker becomes prose: the
+                                       tokenizer hands "[121]" to the plain-text branch, and
+                                       only a second pass over that text could rescue it --
+                                       which loses the adjacency merge, because by then the
+                                       neighbouring marker is a different token. */
+                                    const cm = /^\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]/.exec(text.slice(i));
                                     if (cm) {
                                         pushPlain();
                                         toks.push({ t: 'cite', v: cm[0] });
@@ -2162,69 +2181,110 @@ CITATION_HELPER_JS = r'''
                            has to happen here, while the token stream still shows them
                            side by side.
 
-                           Only whitespace may sit between them. Any other content the reader
-                           can see means these are two separate claims about two separate
-                           parts of the sentence, so they stay two badges.
+                           What may sit between them is decided by one question: does the
+                           reader SEE anything there? Anything they cannot see is chrome
+                           around the pair and the markers join into one badge:
 
-                           Runs separated by a dropped provenance marker merge, because
-                           coalescePlain has already removed the "[*]" and the whitespace
-                           around it collapses: nothing visible separates the two.
+                             * whitespace. The ordinary case.
+                             * a dropped provenance marker. coalescePlain has already
+                               removed the "[*]", so nothing visible separates the two.
+                             * a lone comma. A model that means one claim with two
+                               references writes them as a list -- "averages $21,549 [5],
+                               [22]" -- and the reader is not being told two separate
+                               things; the comma is punctuation around the pair exactly as
+                               the space is. A chip per marker renders that as
+                               "(cargurus.com), (caranddriver.com)" where one badge reading
+                               "(cargurus.com +1)" is the honest picture. This was the whole
+                               of the measured problem: the only separator observed in 59
+                               live answers, 18 pairs across 3 of them.
+                             * an emphasis wrapper that holds nothing but a badge. After
+                               pairEmphasis, "**[1]** **[2]**" is two <strong> elements
+                               each containing one pill and no text, with a space between
+                               them -- two chips bolted onto one clause, which is exactly
+                               the complaint above in a different costume. Deleting the
+                               wrapper costs the reader nothing they can see: the wrapper
+                               holds no text of its own, and .sxng-cite-btn sets its own
+                               font-weight, so the badge looks the same bold or not.
 
-                           A lone comma between two markers also merges. A model that means
-                           one claim with two references writes them as a list -- "averages
-                           $21,549 [5], [22]" -- and the reader is not being told two
-                           separate things; the comma is chrome around the pair exactly as
-                           the space is. Drawing a chip per marker renders that as
-                           "(cargurus.com), (caranddriver.com)", where one badge reading
-                           "(cargurus.com +1)" is the honest picture. Over real answers this
-                           separator was the whole of the adjacency problem: 9
-                           comma-separated pairs across 36 answers, and no pair with
-                           literally nothing between it.
-
-                           Only a comma that carries nothing else merges, so "sells 5% [1],
+                           What blocks a merge is anything the reader can see. "sells 5% [1],
                            ships 10% [2]" keeps two badges -- the gap there holds a claim,
-                           not just punctuation. A semicolon is excluded on purpose: it
-                           joins independent clauses often enough that two badges is the
-                           correct reading, and no semicolon-separated pair appeared in the
-                           corpus to argue otherwise.
+                           not just punctuation. A semicolon is excluded on purpose: it joins
+                           independent clauses often enough that two badges is the correct
+                           reading, and no semicolon-separated pair appeared in the corpus to
+                           argue otherwise.
 
-                           Delimiters are NOT transparent, deliberately. A "**" that pairs
-                           is invisible, but a "**" that does not pair is literal text the
-                           reader sees -- and which of the two it is cannot be answered
-                           without running the whole pairing pass. Merging across a
-                           delimiter would risk deleting characters the reader can see, so
-                           emphasis around a marker keeps the badges separate. */
+                           An unmatched "**" is literal text, so it must not be treated as
+                           chrome. That is decided here rather than at the delimiter pass:
+                           this function runs AFTER pairEmphasis, so by now an invisible run
+                           has already become a 'node' token and a visible one is still a
+                           'delim'/'text' token. Both kinds were indistinguishable upstream,
+                           which is what made the earlier version of this rule refuse to
+                           merge across emphasis at all.
+
+                           Both halves of the rule must be honoured in citeGroups too, which
+                           re-groups the combined marker text -- a rule kept in one of the
+                           two places is a rule that does not exist. */
                         function coalesceCites(toks) {
+                            /* A run that holds nothing but one badge. Structural rather
+                               than textual: the badge's own label is text, so comparing
+                               textContent against nothing would never match, while asking
+                               whether the wrapper has exactly one child and that child is
+                               the pill asks the right question -- does the wrapper own any
+                               visible character of its own. */
+                            const isPillOnlyNode = (tk) => tk.t === 'node' && !!tk.node
+                                && tk.node.childNodes.length === 1
+                                && tk.node.firstChild.nodeType === 1
+                                && tk.node.firstChild.classList
+                                && tk.node.firstChild.classList.contains('sxng-cite');
+                            const isCiteEnd = (tk) => tk.t === 'cite' || isPillOnlyNode(tk);
+                            const isCiteGap = (tk) => tk.t === 'ws'
+                                || (tk.t === 'text' && CITE_SEPARATOR_RX.test(tk.v));
+                            /* The markers a citation contributes, in the form the model
+                               wrote them: a 'cite' token carries its own text, and a badge
+                               built inside an emphasis run keeps the literal markers it
+                               replaced on __sxng_cite_text for the copy contract -- which
+                               is the same string the merge has to reproduce, so the paste
+                               contract survives the join. */
+                            const citeTextOf = (tk) => {
+                                if (tk.t === 'cite') return tk.v;
+                                /* The marker string hangs off the badge, not the emphasis
+                                   wrapper that happens to hold it -- see
+                                   __sxng_cite_text where the pill is built. */
+                                const pill = tk.node && tk.node.firstChild;
+                                return (pill && pill.__sxng_cite_text) || '';
+                            };
+
                             const merged = [];
                             for (const tk of toks) {
-                                if (tk.t === 'cite') {
-                                    /* Walk back over whitespace held since the last real
-                                       token; if a citation sits there, absorb the gap and
-                                       this marker into it. */
+                                if (tk.t === 'cite' || isPillOnlyNode(tk)) {
+                                    const head = citeTextOf(tk);
+                                    /* Walk back over chrome. Whitespace is held as 'ws'
+                                       rather than 'text' precisely so a merge can tell
+                                       "spacing that turned out to sit between two
+                                       citations" from ordinary prose spacing. */
                                     let j = merged.length;
-                                    while (j > 0 && merged[j - 1].t === 'ws') j--;
-                                    if (j > 0 && merged[j - 1].t === 'cite') {
-                                        merged[j - 1].v += merged.slice(j).map((x) => x.v).join('') + tk.v;
+                                    while (j > 0 && isCiteGap(merged[j - 1])) j--;
+                                    /* Both sides must actually carry their marker text.
+                                       The joined string becomes the copy contract for the
+                                       merged badge, so merging onto a badge that has none
+                                       would delete markers the model wrote -- pasting the
+                                       answer would quietly lose a citation. Leaving them
+                                       as two chips costs a little tidiness; losing a
+                                       citation is not on the table. */
+                                    const tail = (j > 0 && isCiteEnd(merged[j - 1])) ? citeTextOf(merged[j - 1]) : '';
+                                    if (head && tail) {
+                                        /* The gap is rebuilt from the tokens being
+                                           absorbed, so the joined marker string stays
+                                           what the reader saw between the two chips
+                                           ("[1], [2]" pastes as "[1], [2]", and
+                                           citeGroups applies the same adjacency rule to
+                                           it). */
+                                        const gap = merged.slice(j).map((x) => x.v).join('');
+                                        merged[j - 1] = { t: 'cite', v: tail + gap + head };
                                         merged.length = j;
                                         continue;
                                     }
-                                    /* Or a lone comma sits there: fold the comma and this
-                                       marker into the earlier badge. The comma reaches here
-                                       as a 'text' token, because coalescePlain only holds
-                                       pure-whitespace runs as 'ws'. The merge also has to
-                                       be mirrored in citeGroups, which re-groups the
-                                       combined marker text -- a rule honoured in only one
-                                       of the two is a rule that does not exist. */
-                                    if (j === merged.length && j >= 2
-                                        && merged[j - 1].t === 'text'
-                                        && CITE_SEPARATOR_RX.test(merged[j - 1].v)
-                                        && merged[j - 2].t === 'cite') {
-                                        merged[j - 2].v += merged[j - 1].v + tk.v;
-                                        merged.length = j - 1;
-                                        continue;
-                                    }
-                                    merged.push({ t: 'cite', v: tk.v });
-                                    continue;
+                                    if (tk.t === 'cite') { merged.push(tk); continue; }
                                 }
                                 /* Held as 'ws' rather than 'text' so a later merge can tell
                                    "whitespace that turned out to sit between two citations"
@@ -2237,7 +2297,7 @@ CITATION_HELPER_JS = r'''
                             }
                             /* Whitespace that never ended up between two citations is real
                                text and must render: dropping it would weld words together. */
-                            return merged.map((tk) => (tk.t === 'ws' ? { t: 'text', v: tk.v } : tk));
+                              return merged.map((tk) => (tk.t === 'ws' ? { t: 'text', v: tk.v } : tk));
                         }
 
                         function buildInlineNodes(toks, chunkPlain) {

@@ -297,6 +297,20 @@ check('adjacent [1][2] collapse into a single badge', 'cite-adjacent',
 check('[1] [2] separated by a space collapse into a single badge', 'cite-adjacent-space',
   pills('c [1] [2]').length === 1 && one('c [1] [2]').includes('+1'), one('c [1] [2]'));
 
+/* Three digits. A follow-up turn re-numbers from urls.length, so the third turn
+   cites [91] and the fourth [121]; cap the grammar at two and the tokenizer hands
+   those markers to the plain-text branch, which is the raw "[121]" prose the pill
+   exists to remove. Both grammars (the tokenizer's and CITE_MARKER_RX) must agree
+   or the marker survives on one path and not the other, so the assertion is about
+   the rendered result rather than either pattern. */
+check('a three-digit marker becomes a pill, not raw text', 'cite-3digit',
+  pills('c [121]').length === 1 && !one('c [121]').includes('[121]'), one('c [121]'));
+check('three-digit markers merge on adjacency like any other', 'cite-3digit-adjacent',
+  pills('c [121][122]').length === 1 && pills('c [121], [122]').length === 1,
+  one('c [121][122]') + ' || ' + one('c [121], [122]'));
+check('a four-digit group is a year or an octet and stays text', 'cite-4digit-literal',
+  pills('c [2026]').length === 0 && one('c [2026]').includes('[2026]'), one('c [2026]'));
+
 /* The comma merge -- the shape that actually shipped broken. "averages $21,549
    [5], [22]" is one claim with two references, and two chips rendered it as
    "(cargurus.com), (caranddriver.com)". Asserted here at three levels because
@@ -325,12 +339,35 @@ check('a semicolon keeps two badges (independent clauses)', 'cite-semicolon',
   pills('c [1]; [2]').length === 2, one('c [1]; [2]'));
 check('words between two markers keep two badges', 'cite-words-apart',
   pills('c [1] and then [2]').length === 2, one('c [1] and then [2]'));
-/* Measured limitation, stated rather than hidden: an emphasis delimiter between
-   two markers blocks the merge, because whether "**" is visible text or invisible
-   markup is not knowable until the pairing pass runs -- and the pairing pass
-   runs after this decision. Zero instances of this shape in 46 real answers. */
-check('emphasis between markers keeps two badges (delimiter opacity)', 'cite-emphasis-no-merge',
-  pills('c **[1]** **[2]**').length === 2, one('c **[1]** **[2]**'));
+/* Emphasis is chrome, not content, when the wrapper holds nothing but a badge.
+   pairEmphasis has already run by the time the merge looks, so an invisible "**"
+   is a node token and a literal "**" is still text -- the distinction the earlier
+   version of this rule could not make, which is why it refused to merge here at
+   all and left "…best practices **[1]** **[2]**" as two chips bolted onto one
+   clause. Merging is safe exactly because the wrapper owns no visible character:
+   .sxng-cite-btn sets its own font-weight, so nothing the reader sees is lost. */
+check('emphasis wrappers around two markers merge into one badge', 'cite-emphasis-merge',
+  pills('c **[1]** **[2]**').length === 1 && one('c **[1]** **[2]**').includes('+1'),
+  one('c **[1]** **[2]**'));
+/* The gap is rebuilt from the tokens being absorbed, so what pastes is what the
+   model wrote -- space included, not the canonicalised "[1][2]". A copy contract
+   that rewrites the source is a copy contract that lies. */
+check('the merged emphasis pair hands both literal markers to the copy contract', 'cite-emphasis-copy',
+  (pills('c **[1]** **[2]**')[0] || {}).__sxng_cite_text === '[1] [2]',
+  JSON.stringify((pills('c **[1]** **[2]**')[0] || {}).__sxng_cite_text));
+check('emphasis merge keeps both sources in the menu', 'cite-emphasis-menu',
+  pillHtml('c **[1]** **[2]**').includes('ex.com/a') && pillHtml('c **[1]** **[2]**').includes('ex.com/b'),
+  pillHtml('c **[1]** **[2]**'));
+check('italic and strikethrough wrappers merge too', 'cite-emphasis-marks',
+  pills('c *[1]* *[2]*').length === 1 && pills('c ~~[1]~~ ~~[2]~~').length === 1,
+  one('c *[1]* *[2]*') + ' || ' + one('c ~~[1]~~ ~~[2]~~'));
+/* The limit of the rule: a wrapper carrying prose is content, and content blocks
+   a merge. Regress this and the badge starts deleting words the reader can see. */
+check('emphasis holding prose keeps two badges', 'cite-emphasis-with-text',
+  pills('c **[1] note** **[2]**').length === 2, one('c **[1] note** **[2]**'));
+check('an unmatched ** is visible text and keeps two badges', 'cite-emphasis-unmatched',
+  pills('c [1]** **[2]').length === 2 && one('c [1]** **[2]').includes('**'),
+  one('c [1]** **[2]'));
 check('a lone source shows no count', 'cite-single-nocount',
   !one('c [1]').includes('sxng-cite-more'), one('c [1]'));
 check('the menu carries title and snippet', 'cite-menu-content',

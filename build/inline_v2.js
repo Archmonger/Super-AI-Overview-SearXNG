@@ -194,7 +194,14 @@
                                         i += lm[0].length;
                                         continue;
                                     }
-                                    const cm = /^\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/.exec(text.slice(i));
+                                    /* Width must match CITE_MARKER_RX exactly; see the note
+                                       there for why three digits and not two. Two grammars
+                                       that disagree is how a marker becomes prose: the
+                                       tokenizer hands "[121]" to the plain-text branch, and
+                                       only a second pass over that text could rescue it --
+                                       which loses the adjacency merge, because by then the
+                                       neighbouring marker is a different token. */
+                                    const cm = /^\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]/.exec(text.slice(i));
                                     if (cm) {
                                         pushPlain();
                                         toks.push({ t: 'cite', v: cm[0] });

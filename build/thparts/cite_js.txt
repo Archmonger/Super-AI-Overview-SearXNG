@@ -25,7 +25,18 @@
                             round-trip to the model as "[1]" on follow-ups.
                         ============================================================================ */
 
-                        const CITE_MARKER_RX = /\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/g;
+                        /* Three digits, not two. A follow-up turn asks /auxiliary-search
+                           with offset = urls.length and the server re-numbers from there, so
+                           a third turn cites [91] and a fourth [121]; the self-search loop
+                           adds up to 36 more on top. Cap the pattern at two and every one of
+                           those markers falls through the tokenizer as ordinary prose -- the
+                           literal "[121]" the reader was meant to never see. The server's own
+                           re.findall(r'\[(\d+)\]') has never capped the width, so the client
+                           was the only place that disagreed.
+                           Three is enough and is not greedy: 30 page results + 5 follow-up
+                           turns + one tool loop peaks near 160, and a four-digit group is a
+                           year or an IP octet in brackets, which must stay text. */
+                        const CITE_MARKER_RX = /\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]/g;
 
                         /* A lone comma between two markers is list punctuation, not a
                            second claim, so the pair belongs in one badge. Shared by

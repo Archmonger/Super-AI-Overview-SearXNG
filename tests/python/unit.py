@@ -7,12 +7,15 @@ sys.modules["super_ai_overview_mod"] = m
 spec.loader.exec_module(m)
 
 P, F = 0, 0
-def ck(name, cond):
+def ck(name, cond, extra=''):
+    # `extra` matches thinktest.py's signature: the citation-reason cases need
+    # to print the value that came back, and a suite that can only name the
+    # assertion leaves you guessing which of the engine mappings misfired.
     global P, F
     if cond: P += 1
     else:
         F += 1
-        print("  FAIL", name)
+        print("  FAIL", name, (':: ' + str(extra)[:220]) if extra != '' else '')
 
 OPEN, CLOSE = m.RESEARCH_OPEN_TOKEN, m.RESEARCH_CLOSE_TOKEN
 
