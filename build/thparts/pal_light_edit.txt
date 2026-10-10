@@ -1,0 +1,15 @@
+                            /* Edit affordance. Derived from the same --color-base-font-rgb
+                               ink the rest of the card uses, so the pencil tracks the
+                               theme's own ink rather than inventing a grey. One hover token:
+                               the pencil changes colour and nothing else, so there is no tint
+                               token and no lift token to keep in step. The hover ink
+                               intentionally resolves to the same link colour the action row's
+                               .sxng-btn:hover resolves to -- the buttons no longer share a
+                               class, so this is the one value worth matching by hand. */
+                            --sxng-edit-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.55);
+                            --sxng-edit-hover-font: var(--color-result-link-font, #000bbb);
+                            --sxng-edit-focus-ring: var(--color-result-link-font, #000bbb);
+                            --sxng-edit-border: var(--color-result-link-font, #000bbb);
+                            --sxng-edit-bg: var(--sxng-user-bg, rgba(48, 80, 255, 0.08));
+                            --sxng-edit-text: var(--sxng-user-fg, var(--color-base-font, #333));
+                            --sxng-edit-hint-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5);

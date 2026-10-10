@@ -934,6 +934,220 @@ INTERACTIVE_CSS = '''
                             transition: opacity 0.14s ease, visibility 0s;
                         }
 
+                        /* ---------------------------------------------------------------
+                           EDIT A SENT MESSAGE
+                           An edit affordance on the user's own bubble only -- the assistant's
+                           prose has nothing to correct. Reaching it on hover rather than
+                           always-on keeps the bubble a bubble: a permanent pencil in the
+                           corner would turn every question into a bordered control and make
+                           the thread read as a form.
+
+                           opacity, never display, for the hidden state. display:none cannot be
+                           undone by an ancestor's :hover without a second rule that has to
+                           agree with the first, and visibility:hidden would leave the button
+                           tabbable while invisible -- a keyboard user landing on an invisible
+                           control has no idea what they activated.
+
+                           No :focus-within on the bubble as a reveal trigger: the editing state
+                           gets its own .sxng-editing class (see beginEdit), which also hides
+                           the button. Keyed on :focus-within instead, the pencil would stay
+                           visible on top of the open textarea and the two would compete for
+                           the same corner. */
+                        .sxng-user-msg-row {
+                            display: flex;
+                            /* centre, not flex-start. The pencil is centred on the bubble's
+                               box, which is what "belongs to this message" looks like -- and it
+                               is the only value that stays right as the message wraps. With
+                               flex-start the button sat against the top edge and needed a
+                               hand-tuned margin-top to look level, which read as extra space
+                               above it; that margin is now 0 and the arithmetic is the
+                               browser's. The bubble is the taller child, so centring moves only
+                               the button: the bubble keeps its own box and margins. */
+                            align-items: center;
+                            justify-content: flex-end;
+                            gap: 2px;
+                            /* The row inherits the bubble's margins, so the thread's rhythm
+                               does not change when the button exists. */
+                            margin: 0.9rem 0;
+                            /* fade-in-up fills forwards at opacity 1 on the bubble; the row
+                               is what is in the flow now, so the entrance animation moves
+                               here rather than dying on a detached child. */
+                            animation: sxng-fade-in-up 0.3s ease-out forwards;
+                        }
+                        .sxng-user-msg-row > .sxng-user-msg {
+                            margin: 0;
+                            animation: none;
+                        }
+                        /* The pencil deliberately does NOT carry .sxng-btn. That class is the
+                           copy/regen treatment -- 32x32, an 18px icon, a background tint and a
+                           1px lift on hover -- and this control wants none of that: no tint, no
+                           lift, and a bigger icon so an edit affordance on a line of running
+                           text is readable at a glance. Sharing the class would make every one
+                           of those differences a specificity fight against .sxng-btn:hover
+                           (0,2,0), which beats a plain-class rule and loses only because this
+                           block happens to sit later in the sheet -- a coupling that breaks the
+                           moment either rule moves. So the pencil owns its box, and the ONLY
+                           thing it takes from the action row is the hover colour, restated here
+                           as the same --color-result-link-font the shared rule resolves to. */
+                        .sxng-user-msg-edit {
+                            appearance: none;
+                            -webkit-appearance: none;
+                            flex: 0 0 auto;
+                            display: inline-flex;
+                            align-items: center;
+                            justify-content: center;
+                            /* Stated rather than inherited. The deployed theme
+                               (sxng-ltr.min.css) sets box-sizing on six per-element rules and
+                               on no `button` selector, and no universal (`*`) rule sets it, so the
+                               only thing making this border-box would be the UA default -- the
+                               kind of dependency that differs between engines and would
+                               silently render the button 2px wider and taller than declared,
+                               throwing off the centring arithmetic below. */
+                            box-sizing: border-box;
+                            width: 32px;
+                            height: 32px;
+                            padding: 0;
+                            border: 1px solid transparent;
+                            border-radius: 8px;
+                            background: transparent;
+                            color: var(--sxng-edit-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.55));
+                            cursor: pointer;
+                            opacity: 0;
+                            pointer-events: none;
+                            transition: color 0.15s ease, opacity 0.15s ease;
+                        }
+                        /* Larger than the action row's 18px icons, on purpose and at all times:
+                           this control sits beside a full line of text it must visually
+                           compete with, and it is the only affordance for correcting a message
+                           already sent. 22px inside a 32px box keeps a real click target
+                           without the icon reading as a heading. */
+                        .sxng-user-msg-edit svg { width: 22px; height: 22px; fill: currentColor; }
+                        /* Hover changes the COLOUR and nothing else. No background tint and no
+                           translateY: the pencil edits a message the reader has already
+                           committed, so it should acknowledge the pointer without animating the
+                           thread around it. Keep the value in step with .sxng-btn:hover's colour
+                           -- both resolve to --color-result-link-font, which is why they still
+                           match even though the class is no longer shared. */
+                        .sxng-user-msg-edit:hover {
+                            color: var(--sxng-edit-hover-font, var(--color-result-link-font, #000bbb));
+                        }
+                        /* One reveal rule, not three. The :focus-visible variant covers a
+                           keyboard user tabbing in from outside the row, where no hover ever
+                           fired; a pointer-revealed button is already covered by the row's own
+                           :hover, so a :focus:not(:focus-visible) or :has() variant would
+                           restate it. */
+                        .sxng-user-msg-row:hover .sxng-user-msg-edit,
+                        .sxng-user-msg-edit:focus-visible {
+                            opacity: 1;
+                            pointer-events: auto;
+                        }
+                        /* No :hover block for the pencil, deliberately: .sxng-btn:hover, which
+                           the button also matches, IS its hover treatment, so this file has no
+                           second copy of it to keep in step. The focus ring stays because
+                           copy/regen have none and a keyboard user needs one. */
+                        .sxng-user-msg-edit:focus-visible {
+                            outline: 2px solid var(--sxng-edit-focus-ring, var(--color-result-link-font, #000bbb));
+                            outline-offset: 1px;
+                            opacity: 1;
+                        }
+                        /* While an answer is being drawn the pencil is a dead control: beginEdit
+                           refuses to open an editor mid-stream (it would wipe a half-drawn
+                           answer, and startStream's re-entrancy guard would swallow the new
+                           request). Offer nothing rather than offer nothing-that-works.
+
+                           .sxng-busy is added when a stream starts and dropped in its finally
+                           block, so every exit path clears it. The stream's own .sxng-cursor
+                           would have read as the obvious marker and is NOT used: several error
+                           paths remove it by hand, and one that missed would leave the pencil
+                           hidden for the rest of the session -- a feature silently gone. */
+                        #sxng-stream-data.sxng-busy .sxng-user-msg-edit {
+                            display: none;
+                        }
+                        /* No :has() rule and no JS hover bridge FOR THE REVEAL, deliberately.
+                           The button is a descendant of the row, so the row is :hover too
+                           whenever the pointer is on the button -- the reveal rule above
+                           therefore cannot drop out from under the cursor mid-travel, which is
+                           the failure those two tricks usually exist to work around. Verified,
+                           not assumed: with exactly this markup a pointer walked across the
+                           bubble onto the button and row:hover stayed true the whole way, with
+                           the button reaching opacity 1 / pointer-events auto and taking the
+                           click.
+                           Touch and coarse pointers have no hover to earn: without a control
+                           that is simply there, "edit my message" is unreachable on a phone
+                           -- and this widget's collapsed clamp was built for exactly that
+                           reading position. opacity: 0.55 rather than 1 keeps it an
+                           affordance rather than an ornament. */
+                        @media (hover: none) {
+                            .sxng-user-msg-edit { opacity: 0.55; pointer-events: auto; }
+                        }
+                        /* The editing state. ONE state class, on the ROW, never on the bubble.
+                           The pencil is the bubble's SIBLING (they share the flex row), so a
+                           .sxng-editing class on the bubble could not reach the button at all
+                           -- the rule that hides it would silently match nothing and the pencil
+                           would sit on top of the textarea the reader is typing in. Putting it
+                           on the row also avoids needing :has() for the same reason.
+                           The bubble keeps its shape, background and right-alignment so the box
+                           still reads as "my message being corrected" rather than as a fresh
+                           composer; the border brightens so the state change is unmistakable.
+                           max-height is the single growth limit, with the textarea scrolling the
+                           rest -- the same one-owner rule the composer follows. */
+                        .sxng-user-msg-row.sxng-editing .sxng-user-msg {
+                            width: 100%;
+                            max-width: 100%;
+                            cursor: default;
+                            border-color: var(--sxng-edit-border, var(--color-result-link-font, #000bbb));
+                            background: var(--sxng-edit-bg, var(--sxng-user-bg, rgba(48, 80, 255, 0.08)));
+                            padding: 0.6rem 0.95rem;
+                            text-align: left;
+                        }
+                        .sxng-user-msg-row.sxng-editing .sxng-user-msg-text { display: none; }
+                        .sxng-user-msg-row.sxng-editing .sxng-user-msg-edit {
+                            display: none;
+                        }
+                        .sxng-user-msg-edit-area {
+                            display: block;
+                            width: 100%;
+                            min-height: 2.4rem;
+                            max-height: 12rem;
+                            background: transparent;
+                            border: none;
+                            resize: none;
+                            overflow-y: auto;
+                            color: var(--sxng-edit-text, var(--sxng-user-fg, var(--color-base-font, #333)));
+                            /* A <textarea> does NOT inherit font, so these are load-bearing:
+                               without them the draft renders in UA serif at a different
+                               metric and the bubble jumps as it becomes an editor. */
+                            font-family: inherit;
+                            font-size: 1rem;
+                            line-height: 1.5;
+                            white-space: pre-wrap;
+                            overflow-wrap: break-word;
+                            padding: 0;
+                            margin: 0;
+                        }
+                        .sxng-user-msg-edit-area:focus { outline: none; }
+                        /* The hint is generated content, so "Copy answer" cannot paste it out
+                           of a thread and nothing of it can be selected into a draft. It lives
+                           on the BUBBLE rather than the row so it renders underneath the
+                           textarea -- on the row it would land after the pencil, off to the
+                           side -- while still being switched by the row's single state class. */
+                        .sxng-user-msg-row.sxng-editing .sxng-user-msg::after {
+                            content: attr(data-edit-hint);
+                            display: block;
+                            margin-top: 0.35rem;
+                            font-size: 0.72rem;
+                            line-height: 1.3;
+                            text-align: right;
+                            color: var(--sxng-edit-hint-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5));
+                        }
+                        /* Reduced motion: the row's entrance animation is an opacity fill,
+                           so it has to go entirely rather than be shortened, and the pencil
+                           keeps a colour it can be seen at. */
+                        @media (prefers-reduced-motion: reduce) {
+                            .sxng-user-msg-row { animation: none; }
+                            .sxng-user-msg-edit { transition: none; }
+                        }
+
                         /* ------------------------------------------------------------------
                            Reasoning disclosure (the "thinking" region)
                            ------------------------------------------------------------------
@@ -2969,24 +3183,9 @@ INTERACTIVE_JS = r'''
                             // drawing the answer over it.
                             data.innerHTML = '';
 
-                            // Wrap every block the same way the live stream does.
-                            // Block spacing lives on .sxng-md-blk sibling rules, so
-                            // matching that shape is what makes a reloaded answer
-                            // lay out identically to a freshly streamed one -- a
-                            // single wrapper around the whole answer leaves the
-                            // headings short of their top air. Snapshot the child
-                            // list first: appending moves a node out of the fragment.
-                            const frag = renderMarkdown(ans, urls);
-                            Array.from(frag.childNodes).forEach(node => {
-                                if (node.classList && node.classList.contains('sxng-md-blk')) {
-                                    data.appendChild(node);
-                                    return;
-                                }
-                                const holder = document.createElement('div');
-                                holder.className = 'sxng-md-blk';
-                                holder.appendChild(node);
-                                data.appendChild(holder);
-                            });
+                            /* Through the same builder a rebuilt thread uses, so a stored
+                               answer, a streamed one and an edited one cannot drift apart. */
+                            appendAnswerBlocks(ans);
 
                             box.style.display = 'block';
                             if (wrapper) wrapper.style.display = '';
@@ -3116,9 +3315,7 @@ INTERACTIVE_JS = r'''
                             
                             conversation.turns.push({role: 'user', content: val, ts: Date.now()});
                             
-                            const currentText = conversation.turns.slice(0, -1).slice(-6)
-                                .map(t => (t.role === 'user' ? 'Q' : 'A') + ': ' + t.content)
-                                .join('\\n\\n');
+                            const currentText = historyText(conversation.turns);
 
                             input.value = '';
                             /* Without this the box stays tall after its content is
@@ -3131,13 +3328,13 @@ INTERACTIVE_JS = r'''
                             if (val) {
                                 const cursor = data.querySelector('.sxng-cursor');
                                 if (cursor) cursor.remove();
-                                const userMsg = document.createElement('span');
-                                userMsg.className = 'sxng-user-msg';
-                                userMsg.textContent = val;
-                                data.appendChild(userMsg);
-                                const clr = document.createElement('div');
-                                clr.style.clear = 'both';
-                                data.appendChild(clr);
+                                /* conversation.turns was already pushed above, so the new
+                                   turn's index is its length minus one. Recorded at creation
+                                   because nothing downstream can recompute it: the opening
+                                   question gets no bubble, so "Nth bubble" is not "Nth user
+                                   turn", and a verbatim repeat of the opening question moves
+                                   the offset again. */
+                                appendUserBubble(val, conversation.turns.length - 1);
 
                                 const newCursor = document.createElement('span');
                                 newCursor.className = 'sxng-cursor';
@@ -3187,6 +3384,342 @@ INTERACTIVE_JS = r'''
                                 input.scrollIntoView({behavior: 'smooth', block: 'center'});
                             }, 300);
                         });
+
+                        /* ============================================================================
+                        EDIT A SENT MESSAGE
+
+                        Hover the user's own bubble, click the pencil, fix the wording, Enter.
+                        The thread is then rebuilt from that point: the edited question stays,
+                        everything after it is dropped, and a fresh answer is streamed.
+
+                        Drop-the-tail rather than replaying the later questions: each follow-up
+                        was generated FROM the answer it sits under, so once that answer is
+                        replaced the rest of the thread is answering something that no longer
+                        exists. Re-asking them would cost one LLM call per dropped turn and
+                        would quietly rewrite history the reader did not ask to have rewritten.
+                        It is the same reasoning btn-regen already applies to the initial
+                        query, applied to a turn in the middle instead.
+                        ============================================================================ */
+
+                        /* The one history formatter. handleAction and the edit path both need
+                           "the last few turns as Q:/A: prose", and if each built its own the
+                           model would be shown a differently shaped conversation depending on
+                           which control the reader pressed. The \\n\\n join is copied from the
+                           existing call rather than "fixed" here -- changing it would change
+                           what every provider sees, which is a separate decision. */
+                        const historyText = (turns) => turns.slice(0, -1).slice(-6)
+                            .map(t => (t.role === 'user' ? 'Q' : 'A') + ': ' + t.content)
+                            .join('\\n\\n');
+
+                        /* One open editor at a time. The ROW carries the .sxng-editing state
+                           class, not the bubble -- see the CSS note on why it could not. The
+                           turn index is NOT mirrored here: beginEdit reads it off the row's
+                           own data-sxng-turn, and a second copy of that number is a second
+                           owner of a value that can go stale. */
+                        const editState = { open: false, row: null };
+
+                        /* Grow the draft with its content. Mirrors the composer's autoGrow:
+                           height:auto FIRST, because a forced height makes scrollHeight read
+                           as the previously forced value rather than the natural content
+                           height. No number here -- max-height in the stylesheet owns the
+                           limit, and a second copy of a limit is a limit that drifts. */
+                        const growEditArea = (ta) => {
+                            ta.style.height = 'auto';
+                            ta.style.height = ta.scrollHeight + 'px';
+                        };
+
+                        /* The single place a user bubble enters the DOM. Row, bubble, text
+                           span, pencil and clear-div are built here and nowhere else, so a
+                           bubble created by a follow-up, by an edit, or by a cached replay cannot
+                           drift apart.
+
+                           stampTurn is the turn's index in conversation.turns, recorded at the
+                           moment of creation by the caller that actually knows it. The mapping
+                           is deliberately NOT recovered later by counting bubbles: the initial
+                           query's bubble is never rendered (the card's own title is that
+                           question), so "Nth bubble" and "Nth user turn" differ by one, and a
+                           reader who re-asks their opening question verbatim would make them
+                           differ by one again in the other direction. Storing the index beats
+                           inferring it. */
+                        function appendUserBubble(text, stampTurn) {
+                            const row = document.createElement('div');
+                            row.className = 'sxng-user-msg-row';
+                            if (typeof stampTurn === 'number' && stampTurn >= 0) {
+                                row.dataset.sxngTurn = String(stampTurn);
+                            }
+                            const bubble = document.createElement('span');
+                            bubble.className = 'sxng-user-msg';
+                            const span = document.createElement('span');
+                            span.className = 'sxng-user-msg-text';
+                            span.textContent = text;
+                            bubble.appendChild(span);
+                            const btn = document.createElement('button');
+                            btn.type = 'button';
+                            /* NOT .sxng-btn: that class brings the action row's 18px icon,
+                               its background tint and its 1px lift, and this control wants
+                               none of them -- a larger icon, and hover that changes colour
+                               only. Deliberately one class, so nothing is inherited to be
+                               fought off later. */
+                            btn.className = 'sxng-user-msg-edit';
+                            btn.title = 'Edit this message';
+                            btn.setAttribute('aria-label', 'Edit this message');
+                            /* Material "create"/pencil: the same 24-unit icon language as the
+                               copy and regenerate buttons in the action row. */
+                            btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>';
+                            /* The pencil is appended FIRST, before the bubble. The row is a
+                               flex container with justify-content: flex-end, so the child
+                               order is the visual order: button left, question right. Doing it
+                               in DOM order rather than with order:/row-reverse/negative margin
+                               keeps the tab order honest -- the control you can see first is
+                               the control tab reaches first -- and the pencil stays a sibling
+                               of the bubble, which is what the editing state relies on. */
+                            row.appendChild(btn);
+                            row.appendChild(bubble);
+                            data.appendChild(row);
+                            const clr = document.createElement('div');
+                            clr.style.clear = 'both';
+                            data.appendChild(clr);
+                            return row;
+                        }
+
+                        const endEdit = () => {
+                            const row = editState.row;
+                            if (!row) { editState.open = false; return; }
+                            row.classList.remove('sxng-editing');
+                            const bubble = row.querySelector('.sxng-user-msg');
+                            if (bubble) {
+                                bubble.removeAttribute('data-edit-hint');
+                                bubble.removeAttribute('tabindex');
+                                const ta = bubble.querySelector('.sxng-user-msg-edit-area');
+                                if (ta) ta.remove();
+                            }
+                            editState.open = false;
+                            editState.row = null;
+                        };
+
+                        /* Append one assistant answer as markdown.
+                           Extracted from renderCached rather than written fresh: block spacing
+                           lives on .sxng-md-blk SIBLING rules, so a wrapper that does not match
+                           that shape leaves headings short of their top air. A rebuilt thread
+                           that laid out differently from a cached or streamed one would be a
+                           third rendering path for one thread -- and the third is the one that
+                           drifts. */
+                        function appendAnswerBlocks(answerText) {
+                            /* Snapshot the child list first: appending moves a node out of
+                               the fragment, so iterating frag.childNodes live would skip
+                               every other block. */
+                            const frag = renderMarkdown(answerText, urls);
+                            Array.from(frag.childNodes).forEach(node => {
+                                if (node.classList && node.classList.contains('sxng-md-blk')) {
+                                    data.appendChild(node);
+                                    return;
+                                }
+                                const holder = document.createElement('div');
+                                holder.className = 'sxng-md-blk';
+                                holder.appendChild(node);
+                                data.appendChild(holder);
+                            });
+                        }
+
+                        /* Rebuild the visible thread from a turn list, through the same two
+                           builders everything else uses -- appendUserBubble for the questions,
+                           appendAnswerBlocks for the answers. */
+                        function renderThread(turns) {
+                            if (!data) return;
+                            data.innerHTML = '';
+                            turns.forEach((turn, i) => {
+                                if (turn.role === 'user') {
+                                    /* Skip the opening question by POSITION, not by comparing
+                                       its text. The rule is "turn 0 is the card's heading, not a
+                                       bubble" -- a fact about where a turn sits, so testing
+                                       `turn.content === conversation.originalQuery` states it
+                                       wrongly and breaks on the one reader who repeats themself:
+                                       follow up with the opening question verbatim and that turn
+                                       still deserves its bubble, and re-sending it unchanged (an
+                                       explicitly supported "regenerate this turn") would then
+                                       delete the bubble while leaving the answer under it -- an
+                                       answer with no question. turns[0] is the opening question
+                                       by construction, in every path that builds the list. */
+                                    if (i === 0) return;
+                                    appendUserBubble(turn.content, i);
+                                    return;
+                                }
+                                appendAnswerBlocks(turn.content);
+                            });
+                        }
+
+                        function beginEdit(row) {
+                            /* Mid-stream the answer is still arriving and the row sits inside
+                               the clamp: an edit that wiped a half-drawn answer would read as a
+                               crash, and startStream's own re-entrancy guard would silently
+                               drop the request. Disabling is honest; hiding would be a mystery. */
+                            if (!row || isStreaming || editState.open) return false;
+                            const bubble = row.querySelector('.sxng-user-msg');
+                            if (!bubble) return false;
+
+                            const turnIndex = Number(row.dataset.sxngTurn);
+                            /* A row with no stamp cannot be traced back to a turn, so editing
+                               it would rebuild the thread from a guessed position. The pencil
+                               is then simply inert, which beats corrupting the conversation. */
+                            if (!Number.isInteger(turnIndex) || turnIndex < 0
+                                || !conversation.turns[turnIndex]
+                                || conversation.turns[turnIndex].role !== 'user') return false;
+
+                            /* Opening a second editor must not strand the first: two live
+                               textboxes would both rebuild the thread on Enter. */
+                            if (editState.row) endEdit();
+
+                            editState.open = true;
+                            editState.row = row;
+                            row.classList.add('sxng-editing');
+                            bubble.setAttribute('data-edit-hint',
+                                'Enter to resend - Shift+Enter for a new line - Esc to cancel');
+
+                            const ta = document.createElement('textarea');
+                            ta.className = 'sxng-user-msg-edit-area';
+                            ta.rows = 1;
+                            ta.value = conversation.turns[turnIndex].content;
+                            ta.setAttribute('aria-label', 'Edit your message');
+                            /* The bubble is a <span>, which is not focusable. Without tabindex
+                               focus lands on nothing and the Escape handler below would never
+                               be heard by anything in the widget. */
+                            bubble.setAttribute('tabindex', '-1');
+                            bubble.appendChild(ta);
+                            growEditArea(ta);
+
+                            ta.addEventListener('input', () => growEditArea(ta));
+                            ta.addEventListener('keydown', (e) => {
+                                /* stopPropagation as well as preventDefault: Escape has other
+                                   owners on a search page, and cancelling a draft is not the
+                                   same thing as closing whatever the host page would close.
+                                   The isComposing guard stops an IME losing its composition
+                                   when the reader presses Esc to dismiss a candidate list. */
+                                if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    /* Cancel means cancel: show the text the model actually
+                                       answered, not the abandoned draft. */
+                                    const span = bubble.querySelector('.sxng-user-msg-text');
+                                    if (span) span.textContent = conversation.turns[turnIndex].content;
+                                    if (editState.row === row) endEdit();
+                                    return;
+                                }
+                                if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                                    e.preventDefault();
+                                    submitEdit(row, turnIndex, ta.value);
+                                }
+                            });
+                            /* block:'nearest' so the editor is revealed without yanking the
+                               whole page around while the reader is mid-thread. */
+                            bubble.scrollIntoView({block: 'nearest'});
+                            ta.focus();
+                            ta.setSelectionRange(ta.value.length, ta.value.length);
+                            return true;
+                        }
+
+                        async function submitEdit(row, turnIndex, draft) {
+                            /* Re-check: Enter can arrive after the editor was closed from
+                               elsewhere, and a stale textbox still in the page must not rebuild
+                               the thread behind it. */
+                            if (!editState.open || editState.row !== row) return;
+                            const val = (draft || '').replace(/\s+$/, '');
+                            /* An empty edit is not an edit. Deleting the text and pressing Enter
+                               would otherwise re-answer nothing -- the route would post an
+                               empty q. Keep the editor open so the reader can put words back
+                               rather than losing the draft. */
+                            if (!val.trim()) {
+                                const bubble = row.querySelector('.sxng-user-msg');
+                                const ta = bubble && bubble.querySelector('.sxng-user-msg-edit-area');
+                                if (ta) ta.focus();
+                                return;
+                            }
+                            /* A same-text resend is deliberately allowed: that is a regenerate
+                               of this turn, which is what the reader asked for. */
+
+                            const turns = conversation.turns.slice(0, turnIndex);
+                            turns.push({role: 'user', content: val, ts: Date.now()});
+                            conversation.turns = turns;
+
+                            endEdit();
+                            renderThread(turns);
+                            footer.style.display = 'none';
+
+                            const cursor = document.createElement('span');
+                            cursor.className = 'sxng-cursor';
+                            data.appendChild(cursor);
+
+                            /* Truncating the turns also truncates the SOURCES: a follow-up
+                               appended urls fetched FOR that follow-up, so citations in a
+                               re-answered turn would resolve against sources belonging to a
+                               dropped question. The url list a mid-thread turn had is not
+                               recoverable from `turns`, so this takes the same safe route
+                               btn-regen takes -- reset to the original result set, which every
+                               turn from here on is allowed to cite. */
+                            urls = [...conversation.originalSources];
+                            sources = [...conversation.originalSourceMeta];
+
+                            /* The follow-up shape on purpose: the point of editing a mid-thread
+                               question is a BETTER answer to it, which needs the turns before
+                               it in the prompt and fresh sources for the new wording.
+                               Synthesising the auxiliary search from the edited text rather
+                               than from q_init keeps the new search about THIS question. */
+                            const prevText = historyText(turns);
+                            const synthesized = synthesizeQuery(q_init, val);
+                            let auxContext = null;
+                            try {
+                                const auxData = await fetch(script_root + '/super-ai-overview/auxiliary-search', {
+                                    method: 'POST',
+                                    headers: {'Content-Type': 'application/json'},
+                                    body: JSON.stringify({query: synthesized, lang: lang_init, offset: urls.length, tk: tk_init})
+                                }).then(r => r.json());
+                                if (auxData.context) {
+                                    const originalBackground = conversation.originalContext.substring(0, 1500);
+                                    auxContext = `FRESH SOURCES (most relevant):\\n${auxData.context}\\n\\nBACKGROUND (for reference):\\n${originalBackground}`;
+                                    if (auxData.new_urls && Array.isArray(auxData.new_urls)) {
+                                        urls = urls.concat(auxData.new_urls);
+                                        /* Grow together, exactly as the follow-up path does: if
+                                           only urls moved, every citation after the edit would
+                                           resolve against the wrong source. */
+                                        if (Array.isArray(auxData.new_sources)) {
+                                            sources = sources.concat(auxData.new_sources);
+                                        }
+                                    }
+                                }
+                            } catch (err) {}
+
+                            /* No state save here, deliberately: the URL-hash conversation
+                               feature was removed from the build, and the function that wrote
+                               it no longer exists. What the reader sees is the thread; there is
+                               nothing shared to keep in step with it. */
+                            await startStream(val, prevText, auxContext);
+                        }
+
+                        /* Delegated from the answer container, for the same reason the citation
+                           badges are: nodes inside `data` are destroyed and rebuilt by
+                           renderThread and by a cached replay, so a listener bound per pencil is a
+                           listener thrown away with its node. One listener, no registry.
+
+                           Nothing here tracks hover. :hover propagates to ancestors, so the row
+                           is hovered whenever the pointer is on the button, and pointer-events
+                          :none until revealed means a hidden pencil cannot even be hovered on
+                           the way past. Verified against this exact markup in Chrome. */
+                        if (is_interactive && typeof data !== 'undefined' && data) {
+                            data.addEventListener('click', (evt) => {
+                                const target = evt.target;
+                                if (!target || !target.closest) return;
+                                const btn = target.closest('.sxng-user-msg-edit');
+                                if (!btn) return;
+                                /* Both are cheap insurance, not load-bearing: the button is
+                                   type="button" outside any form, and the citation handlers
+                                   delegated from this same node already bail on a target that
+                                   is not inside .sxng-cite. (stopPropagation cannot reach them
+                                   either way -- same-node listeners would need
+                                   stopImmediatePropagation.) */
+                                evt.preventDefault();
+                                evt.stopPropagation();
+                                beginEdit(btn.closest('.sxng-user-msg-row'));
+                            });
+                        }
 '''
 
 FRONTEND_JS_TEMPLATE = r"""
@@ -3220,6 +3753,13 @@ FRONTEND_JS_TEMPLATE = r"""
         originalQuery: q_init,
         originalContext: decodeB64(b64_init),
         originalSources: [...urls],
+        /* Same reason, different list: a follow-up concatenates fresh per-source
+           metadata onto `sources`, so the set the first answer cited is not
+           recoverable later. Without this snapshot an edited turn would
+           re-answer with truncated metadata and every badge would resolve
+           against the wrong source. */
+        originalSourceMeta: (typeof sources !== 'undefined' && Array.isArray(sources))
+            ? [...sources] : [],
         turns: [{role: 'user', content: q_init, ts: Date.now()}]
     };
     const box = document.getElementById('sxng-stream-box');
@@ -3321,6 +3861,7 @@ FRONTEND_JS_TEMPLATE = r"""
         }
         
         isStreaming = true;
+        if (data && data.classList) data.classList.add('sxng-busy');
         try {
             const ctx = auxContext || conversation.originalContext;
             if (wrapper) wrapper.style.display = '';
@@ -4277,6 +4818,7 @@ FRONTEND_JS_TEMPLATE = r"""
             }
         } finally {
             isStreaming = false;
+            if (data && data.classList) data.classList.remove('sxng-busy');
             /* Safety net for the live indicator. Three paths leave startStream: the
                normal one, the "no response" early return, and the catch. The closer-tag
                call stamps the duration accurately; this sweep guarantees that whatever
@@ -6658,6 +7200,21 @@ class SXNGPlugin(Plugin):
                                bubble is defined by its fill; a theme can outline it. */
                             --sxng-user-bg: rgba(48, 80, 255, 0.08);
                             --sxng-user-fg: var(--color-base-font, #333);
+                                /* Edit affordance. Derived from the same --color-base-font-rgb
+                                   ink the rest of the card uses, so the pencil tracks the
+                                   theme's own ink rather than inventing a grey. One hover token:
+                                   the pencil changes colour and nothing else, so there is no tint
+                                   token and no lift token to keep in step. The hover ink
+                                   intentionally resolves to the same link colour the action row's
+                                   .sxng-btn:hover resolves to -- the buttons no longer share a
+                                   class, so this is the one value worth matching by hand. */
+                                --sxng-edit-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.55);
+                                --sxng-edit-hover-font: var(--color-result-link-font, #000bbb);
+                                --sxng-edit-focus-ring: var(--color-result-link-font, #000bbb);
+                                --sxng-edit-border: var(--color-result-link-font, #000bbb);
+                                --sxng-edit-bg: var(--sxng-user-bg, rgba(48, 80, 255, 0.08));
+                                --sxng-edit-text: var(--sxng-user-fg, var(--color-base-font, #333));
+                                --sxng-edit-hint-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5);
                             /* Reasoning disclosure. Light values are derived from
                                --color-base-font-rgb so they track whatever the active
                                theme paints, and are declared per-theme (not inline in
@@ -6717,6 +7274,21 @@ class SXNGPlugin(Plugin):
                                bubble is defined by its fill; a theme can outline it. */
                             --sxng-user-bg: #2f3a52;
                             --sxng-user-fg: #dfe4f2;
+                                /* Edit affordance. Derived from the same --color-base-font-rgb
+                                   ink the rest of the card uses, so the pencil tracks the
+                                   theme's own ink rather than inventing a grey. One hover token:
+                                   the pencil changes colour and nothing else, so there is no tint
+                                   token and no lift token to keep in step. The hover ink
+                                   intentionally resolves to the same link colour the action row's
+                                   .sxng-btn:hover resolves to -- the buttons no longer share a
+                                   class, so this is the one value worth matching by hand. */
+                                --sxng-edit-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.55);
+                                --sxng-edit-hover-font: var(--color-result-link-font, #000bbb);
+                                --sxng-edit-focus-ring: var(--color-result-link-font, #000bbb);
+                                --sxng-edit-border: var(--color-result-link-font, #000bbb);
+                                --sxng-edit-bg: var(--sxng-user-bg, rgba(48, 80, 255, 0.08));
+                                --sxng-edit-text: var(--sxng-user-fg, var(--color-base-font, #333));
+                                --sxng-edit-hint-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5);
                             /* Reasoning disclosure, Google dark: a surface barely lifted
                                off the page, label kept low-contrast so the answer body
                                stays the loudest thing on screen. */
@@ -6772,6 +7344,21 @@ class SXNGPlugin(Plugin):
                                    bubble is defined by its fill; a theme can outline it. */
                                 --sxng-user-bg: #2f3a52;
                                 --sxng-user-fg: #dfe4f2;
+                                    /* Edit affordance. Derived from the same --color-base-font-rgb
+                                       ink the rest of the card uses, so the pencil tracks the
+                                       theme's own ink rather than inventing a grey. One hover token:
+                                       the pencil changes colour and nothing else, so there is no tint
+                                       token and no lift token to keep in step. The hover ink
+                                       intentionally resolves to the same link colour the action row's
+                                       .sxng-btn:hover resolves to -- the buttons no longer share a
+                                       class, so this is the one value worth matching by hand. */
+                                    --sxng-edit-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.55);
+                                    --sxng-edit-hover-font: var(--color-result-link-font, #000bbb);
+                                    --sxng-edit-focus-ring: var(--color-result-link-font, #000bbb);
+                                    --sxng-edit-border: var(--color-result-link-font, #000bbb);
+                                    --sxng-edit-bg: var(--sxng-user-bg, rgba(48, 80, 255, 0.08));
+                                    --sxng-edit-text: var(--sxng-user-fg, var(--color-base-font, #333));
+                                    --sxng-edit-hint-font: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5);
                                 /* Reasoning disclosure, Google dark: a surface barely
                                    lifted off the page, label kept low-contrast so the
                                    answer body stays the loudest thing on screen. */

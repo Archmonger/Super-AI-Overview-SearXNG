@@ -55,7 +55,14 @@ console.log('\n--- copy button must not be reachable as an XSS vector ---');
                  unknown: btns.filter(b => !(b.classList.contains('sxng-code-copy')
                      || b.classList.contains('sxng-btn')
                      || b.classList.contains('sxng-show-more-btn')
-                     || b.classList.contains('sxng-input-submit'))).map(b => b.className) };
+                     || b.classList.contains('sxng-input-submit')
+                     /* The edit pencil. Recognised chrome, and it does NOT carry
+                        sxng-btn -- that class brings the action row's icon size,
+                        background tint and lift, none of which this control has.
+                        Leaving it out here meant this suite would report the
+                        pencil as an "unknown" button the moment a fixture ever
+                        rendered a user bubble. */
+                     || b.classList.contains('sxng-user-msg-edit'))).map(b => b.className) };
     });
     ok(r.withHandler === 0, 'no button with an inline handler made it into the DOM', 'n=' + r.withHandler);
     /* Total is asserted against the recognised chrome classes rather than a magic

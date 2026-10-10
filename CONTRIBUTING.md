@@ -40,7 +40,7 @@ Use node string replacement, not `sed`, for content containing `/` or backticks.
 
 ```bash
 npm install          # jsdom, puppeteer, markdown-it, marked
-npm run test         # 17 deterministic suites, no instance required
+npm run test         # 18 deterministic suites, no instance required
 npm run test:py      # host unit tests (cache layer, reasoning-flag request body)
 ```
 
@@ -58,19 +58,23 @@ and `run-all.mjs` fails a suite that exits zero having asserted nothing.
 
 ### Container suites
 
-Three further suites import the plugin as a module, so they run inside the container
+Five further suites import the plugin as a module, so they run inside the container
 where `searx`, `flask` and `flask_babel` exist:
 
 ```bash
-docker cp tests/python/unit.py      searxng:/tmp/unit.py
-docker cp tests/python/looptest.py  searxng:/tmp/looptest.py
-docker cp tests/python/thinktest.py searxng:/tmp/thinktest.py
-docker cp super_ai_overview.py      searxng:/tmp/candidate.py
-for t in unit looptest thinktest; do
+for t in unit looptest thinktest cachetest flagtest; do
+  docker cp tests/python/$t.py searxng:/tmp/$t.py
+done
+docker cp super_ai_overview.py searxng:/tmp/candidate.py
+for t in unit looptest thinktest cachetest flagtest; do
   docker exec -u searxng -e PYTHONPATH=/usr/local/searxng searxng \
     /usr/local/searxng/.venv/bin/python3 /tmp/$t.py /tmp/candidate.py
 done
 ```
+
+The container's `/tmp` is not the host's, and a `docker compose up -d --force-recreate`
+empties it -- copy both the suites and the candidate again after a recreate, or the
+runs fail with "can't open file" on a perfectly good artifact.
 
 `looptest.py` drives the search tool loop against a scripted upstream -- no
 network, no model -- covering two calls in one round, arguments fragmented

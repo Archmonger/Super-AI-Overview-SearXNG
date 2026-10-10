@@ -42,6 +42,9 @@ const APPLYERS = [
        previous one wrote; sws_js_apply recovers the reasoning markers from the
        text th_apply already installed, so it must run after it. */
     'sws_apply.mjs', 'sws_js_apply.mjs',
+    /* Edit-a-sent-message: client-only, and last because its post-checks assert
+       on the whole assembled file, including text earlier appliers installed. */
+    'edit_apply.mjs',
 ];
 /* Everything an applier may read besides live.py. thparts/ is copied whole:
    picking fragments out by name would break the build the day an applier starts
