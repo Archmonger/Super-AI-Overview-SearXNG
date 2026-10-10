@@ -12,6 +12,11 @@ __pycache__/
 /tools/scratch/
 *.png
 
+# Written into the working tree by the tooling that drives this repo, and by
+# npm against a shared install. Neither is part of the artifact.
+.reasonix/
+package-lock.json
+
 # Never commit deployment configuration. The env file holds the gateway key and
 # is 0600 root:root on the host; the live settings.yml carries instance-specific
 # values. Both are read from the deployment, never from this repo.

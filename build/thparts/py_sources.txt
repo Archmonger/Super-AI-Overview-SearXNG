@@ -12,6 +12,69 @@
     #: two-line clamp rarely has to cut mid-sentence.
     CITATION_SNIPPET_CHARS = 220
 
+    #: Engine failure names SearXNG records, mapped to what the reader can act on.
+    #: SearXNG stores the exception's qualified name in `unresponsive_engines`, so
+    #: the class name is the only available signal -- there is no status code on
+    #: the tuple. Naming the status the class stands for (rather than printing
+    #: "SearxEngineTooManyRequestsException") is what makes the hover menu worth
+    #: opening; a reader who sees "429" knows to retry later, and one who sees
+    #: the class name learns nothing they can act on.
+    _ENGINE_FAILURE_LABELS = (
+        ('SearxEngineCaptchaException', 'CAPTCHA'),
+        ('SearxEngineTooManyRequestsException', 'HTTP 429'),
+        ('SearxEngineAccessDeniedException', 'HTTP 403'),
+        ('SearxEngineAPIException', 'API error'),
+        ('SearxEngineTimeoutException', 'timeout'),
+        ('SearxEngineConnectionException', 'connection error'),
+        ('SearxEngineResponseException', 'bad response'),
+        ('timeout', 'timeout'),
+    )
+
+    #: Longest reason string handed to the page. It is serialised into every
+    #: search page, so an engine list that goes on forever is trimmed rather
+    #: than shipped whole.
+    _ENGINE_FAILURE_CHARS = 160
+
+    def _engine_failure_reason(self, search):
+        """Why the sources are missing, in words a reader can act on.
+
+        Only used when a pill cannot resolve, and only worth computing then: an
+        answer whose citations all work should not pay for this. SearXNG keeps
+        the engines that failed this query -- and why -- on the result
+        container, which is the same information the page's own engine-status
+        strip renders. Rate-limited engines are the ordinary cause here (a
+        suspended engine returns no organic results, which is what leaves the
+        model with nothing to cite), so "429" is usually the true answer
+        rather than a guess.
+
+        Returns '' when SearXNG recorded nothing, which the client renders as
+        the neutral reason rather than inventing one.
+        """
+        container = getattr(search, 'result_container', None)
+        failed = getattr(container, 'unresponsive_engines', None) or ()
+        parts = []
+        for entry in failed:
+            try:
+                name, error_type = entry[0], entry[1]
+            except (IndexError, TypeError):
+                continue
+            label = ''
+            for needle, human in self._ENGINE_FAILURE_LABELS:
+                if needle in error_type:
+                    label = human
+                    break
+            if not label:
+                # Unknown failure: keep the tail of the class name rather than
+                # dropping the engine, so a new exception type still surfaces.
+                label = error_type.rsplit('.', 1)[-1] or 'error'
+            parts.append(f"{name}: {label}")
+        if not parts:
+            return ''
+        reason = ", ".join(sorted(parts))
+        if len(reason) > self._ENGINE_FAILURE_CHARS:
+            reason = reason[:self._ENGINE_FAILURE_CHARS - 1].rstrip(' ,') + '\u2026'
+        return reason
+
     def _favicon_proxy_url(self, authority):
         """Signed /favicon_proxy URL for a host, or '' when favicons are off.
 

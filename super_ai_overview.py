@@ -516,7 +516,10 @@ SYSTEM_PROMPT = (
         "you can omit these sections if the first paragraph was completely sufficient at answering the user's "
         "query. A markdown horizontal line `---` is used to separate the first section from the additional "
         "section(s). Each additional section shall have a markdown formatted header and markdown formatted "
-        "content. Styling and layout rules above only applies to your first response. You have freedom to "
+        "content. Cite one claim with one bracketed list: write `[3, 7]`, never `[3], [7]` and never `[3] [7]`. "
+        "Two separate markers on one sentence read as two unrelated sources bolted onto it, and the comma "
+        "between them survives as visible punctuation. One claim, one bracket. Styling and layout rules above "
+        "only applies to your first response. You have freedom to "
         "style your follow-up responses in any manner; typically follow-up response will follow "
         "conversational layout and use markdown when needed."
 )
@@ -862,14 +865,42 @@ INTERACTIVE_CSS = '''
                             color: var(--sxng-cite-snip-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.6));
                             font-size: 0.86em;
                         }
-                        /* A pill whose sources are all gone (a cached answer replayed
-                           without its source list) degrades to the plain "[1]" it used to
-                           be rather than showing a chip that opens onto nothing. */
-                        .sxng-cite.sxng-cite-bare .sxng-cite-btn {
-                            background: transparent; border-color: transparent;
-                            padding-inline: 0.15rem; cursor: help;
+                        /* THE UNRESOLVED PILL -- a marker the page could not match to a
+                           source. The rule that used to sit here targeted
+                           .sxng-cite-bare, a class nothing ever added, so a pill whose
+                           sources were all gone styled nothing and the marker fell back to
+                           raw "[1]" text.
+
+                           Deliberately still a pill: hiding the citation entirely would
+                           make a hallucinated "[99]" and a well-sourced claim look
+                           identical, and would silently shorten an answer whose research
+                           span was truncated. But it is visibly NOT a source chip -- no
+                           fill, a dashed edge, muted glyph -- so a reader does not trust
+                           it the way they trust a domain they can click. cursor: help is
+                           the promise that hovering pays; the menu explains why. */
+                        .sxng-cite.sxng-cite-unresolved .sxng-cite-btn {
+                            background: transparent;
+                            border-style: dashed;
+                            border-color: var(--sxng-cite-border, var(--sxng-surface-soft));
+                            font-weight: 500;
+                            font-style: italic;
+                            cursor: help;
                         }
-                        .sxng-cite.sxng-cite-bare .sxng-cite-glyph { display: none; }
+                        .sxng-cite.sxng-cite-unresolved .sxng-cite-btn:hover {
+                            background: transparent;
+                            border-style: dashed;
+                        }
+                        .sxng-cite.sxng-cite-unresolved .sxng-cite-glyph { opacity: 0.3; }
+
+                        /* The menu row for a source that does not exist. Not a link, so it
+                           must not invite the pointer: no hover background, and a muted
+                           label so it does not read as a clickable title. */
+                        .sxng-cite-item-unknown { cursor: help; }
+                        .sxng-cite-item-unknown:hover { background: transparent; }
+                        .sxng-cite-item-unknown .sxng-cite-domain {
+                            color: var(--sxng-cite-snip-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.6));
+                            font-style: italic;
+                        }
 
                         /* The menu is one body-level fixed overlay shared by every badge
                            (see the note in the renderer for why it cannot be a child of the
@@ -1140,6 +1171,13 @@ CITATION_HELPER_JS = r'''
 
                         const CITE_MARKER_RX = /\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/g;
 
+                        /* A lone comma between two markers is list punctuation, not a
+                           second claim, so the pair belongs in one badge. Shared by
+                           coalesceCites (token pass) and citeGroups (text pass): the two
+                           must agree, because a merge the token pass makes and the text
+                           pass undoes is not a merge. */
+                        const CITE_SEPARATOR_RX = /^\s*,\s*$/;
+
                         /* Netloc, normalised for display. Taken from the url the citation
                            resolves to, never from the model's prose: the model echoes a
                            domain into the context and can paraphrase it, so the badge has to
@@ -1177,6 +1215,134 @@ CITATION_HELPER_JS = r'''
                             s.className = 'sxng-chunk';
                             s.textContent = '[' + n + ']';
                             return s;
+                        }
+
+                        /* --------------------------------------------------------------------
+                           THE UNRESOLVED CITATION
+
+                           A marker the page cannot match to a source is a fact about the
+                           search, not about the prose, and so gets a pill rather than raw
+                           "[1]" text. The reader keeps the affordance (something is cited
+                           here), loses the markup noise, and can hover to learn why.
+
+                           `url` is the literal string "unknown", per the product decision
+                           that the pill should *resolve* to a placeholder source rather
+                           than disappear. It is deliberately not a URL: SAFE_HREF rejects
+                           it, and the row this builds is a <div>, never an <a>, so nothing
+                           here can send the reader anywhere on the strength of a source we
+                           could not name.
+                           -------------------------------------------------------------------- */
+                        const CITE_UNKNOWN_URL = 'unknown';
+                        const CITE_UNKNOWN_LABEL = 'unknown';
+
+                        /* Why the whole source list is empty, minted server-side from the
+                           engines SearXNG recorded as failing this query ('' when it
+                           recorded nothing). The placeholder below is a string literal so
+                           this file stays valid JS on its own -- the suites extract and run
+                           it directly -- and post_search substitutes the real quoted value
+                           the same way it substitutes every other injected constant.
+
+                           Note what this is NOT allowed to explain: an individual marker
+                           out of range on a page that does have sources. That is the model
+                           citing a number that does not exist, and blaming it on a rate
+                           limit would be a diagnosis invented after the fact. So this
+                           string is consulted only when there are no sources at all; every
+                           other failure names its own cause where it is detected. */
+                        const CITE_UNRESOLVED_REASON = "__CITE_REASON__";
+
+                        /* One sentence per reason a marker can fail to resolve, each written
+                           where the failure is actually detected. "No sources came back at
+                           all" and "the model cited number 99 on a page with 10 sources"
+                           look identical to the reader and are completely different facts:
+                           one is this instance's engines being rate-limited, the other is
+                           the model inventing a reference. Collapsing them into one string
+                           would blame the model's arithmetic on the search engines. */
+                        function citeUnknownWhy(n, urls) {
+                            if (!urls.length) {
+                                return CITE_UNRESOLVED_REASON
+                                    ? ('no source was returned for this search (' + CITE_UNRESOLVED_REASON + ')')
+                                    : 'no source was returned for this search';
+                            }
+                            if (!Number.isInteger(n) || n < 1) {
+                                return 'source number ' + n + ' is not a valid reference';
+                            }
+                            if (n > urls.length) {
+                                return ('the page cites ' + urls.length + ' source'
+                                        + (urls.length === 1 ? '' : 's') + ', so [' + n + '] matches none of them');
+                            }
+                            if (!urls[n - 1]) return 'source ' + n + ' has no address on this page';
+                            return 'the address recorded for source ' + n + ' is not a web link';
+                        }
+
+                        function citeUnknownPillEl(nums, raw, urls) {
+                            const indices = [];
+                            for (const n of nums) {
+                                if (Number.isInteger(n) && n >= 1 && indices.indexOf(n) === -1) indices.push(n);
+                            }
+                            const wrap = document.createElement('span');
+                            /* Indices in the class name for the same reason the resolved
+                               pill carries them: the streaming reconcile matches nodes by
+                               nodeSig, and a badge that changed shape has to change sign. */
+                            wrap.className = 'sxng-cite sxng-cite-unresolved sxng-cite-'
+                                + (indices.length ? indices.join('-') : 'x');
+
+                            const btn = document.createElement('button');
+                            btn.type = 'button';
+                            btn.className = 'sxng-cite-btn';
+                            btn.appendChild(citeTextEl('sxng-cite-glyph', ''));
+                            btn.appendChild(citeTextEl('sxng-cite-label', CITE_UNKNOWN_LABEL));
+                            const extra = indices.length - 1;
+                            if (extra > 0) btn.appendChild(citeTextEl('sxng-cite-more', '+' + extra));
+                            btn.setAttribute('aria-label',
+                                indices.length === 1
+                                    ? 'Source could not be resolved'
+                                    : indices.length + ' sources could not be resolved');
+                            btn.setAttribute('aria-haspopup', 'menu');
+                            wrap.appendChild(btn);
+
+                            /* One picked row per marker, flagged, so the menu counts the same
+                               number the label promises -- and so citeShow, which refuses an
+                               empty `picked`, opens this menu the same way it opens a real
+                               one. `literal` stays empty: an unresolved index is no longer
+                               rendered as text anywhere, which is the whole point.
+
+                               The reason is computed here rather than in the row builder
+                               because `urls` is in scope now and will not be then: the row
+                               is built lazily on hover, long after the list this verdict
+                               depends on. */
+                            const rows = indices.length ? indices : [0];
+                            wrap.__sxng_cite = {
+                                picked: rows.map((n) => ({
+                                    n: n, url: CITE_UNKNOWN_URL, src: null, unknown: true,
+                                    why: citeUnknownWhy(n, urls),
+                                })),
+                                literal: [],
+                                unresolved: true,
+                            };
+                            wrap.__sxng_cite_text = raw
+                                || (indices.length ? indices.map((n) => '[' + n + ']').join('') : '');
+                            return wrap;
+                        }
+
+                        function citeUnknownRowEl(p) {
+                            /* A <div>, not an <a>: there is nowhere to go. */
+                            const row = document.createElement('div');
+                            row.className = 'sxng-cite-item sxng-cite-item-unknown';
+                            row.appendChild(citeTextEl('sxng-cite-fav', ''));
+                            const text = document.createElement('span');
+                            text.className = 'sxng-cite-text';
+                            text.appendChild(citeTextEl('sxng-cite-domain', CITE_UNKNOWN_LABEL));
+                            /* The reason, which is why this row exists at all. Computed by
+                               the pill when it was built (see citeUnknownWhy): the row is
+                               built lazily on hover, by which time the source list the
+                               verdict depended on is out of scope. Guarded so a row built
+                               without one still says something true rather than "undefined". */
+                            text.appendChild(citeTextEl('sxng-cite-snip',
+                                'Could not resolve source'
+                                + (p.why ? (': ' + p.why) : ' — the page has no source for this marker')
+                                + '.'));
+                            row.appendChild(text);
+                            return row;
                         }
 
                         /* Favicons arrive as signed /favicon_proxy URLs minted server-side.
@@ -1245,13 +1411,18 @@ CITATION_HELPER_JS = r'''
                            [3]" is two badges, because [1][2] touch and [3] is separated by a
                            space the reader also sees. Adjacency is measured on the raw text,
                            and a comma inside one marker is already one marker, so grouping
-                           only ever has to consider whitespace. */
+                           only ever has to consider whitespace -- plus the one lone comma
+                           coalesceCites folds, because this function is handed the combined
+                           marker text ("[5], [22]") and would otherwise split it back into
+                           two groups and draw two badges for the merge the token pass just
+                           made. The two rules are one rule, in two places. */
                         function citeGroups(text) {
                             const groups = [];
                             for (const m of text.matchAll(CITE_MARKER_RX)) {
                                 const nums = m[1].split(/\s*,\s*/).map((n) => parseInt(n, 10));
                                 const prev = groups.length ? groups[groups.length - 1] : null;
-                                if (prev && /^\s*$/.test(text.slice(prev.end, m.index))) {
+                                const gap = prev ? text.slice(prev.end, m.index) : '';
+                                if (prev && (/^\s*$/.test(gap) || CITE_SEPARATOR_RX.test(gap))) {
                                     prev.nums = prev.nums.concat(nums);
                                     prev.end = m.index + m[0].length;
                                     continue;
@@ -1319,11 +1490,26 @@ CITATION_HELPER_JS = r'''
                                 picked.push({ n: n, url: urls[n - 1], src: citeSourceAt(n - 1) });
                             }
 
-                            /* Nothing resolvable: reproduce the old literal markers exactly.
-                               This is also the shape of a cached answer that arrived without
-                               its source list. */
+                            /* Nothing resolvable: still draw a pill, never the raw marker.
+
+                               Rendering "[1]" as text was the old behaviour and it failed
+                               the reader twice over. It looked like markup the model had
+                               been allowed to write, and it said nothing about why the
+                               citation was empty -- when the ordinary reason is that the
+                               engines were rate-limited and returned no organic results at
+                               all, which is external, temporary, and worth knowing. A
+                               degraded answer used to show 4.7% of its characters as raw
+                               "[1][2] [5], [7]" noise across 31 of 36 real answers.
+
+                               So the claim keeps its affordance and gains an explanation:
+                               one muted pill per run, whose hover menu says the source
+                               could not be resolved and names the engine failure when
+                               SearXNG recorded one. The literal markers the model wrote
+                               survive on __sxng_cite_text, so "Copy answer" still pastes
+                               what the model was sent and a follow-up still round-trips
+                               the same markers. */
                             if (!picked.length) {
-                                for (const n of literal) fragment.appendChild(citeLiteral(String(n)));
+                                fragment.appendChild(citeUnknownPillEl(nums, raw, urls));
                                 return;
                             }
 
@@ -1410,6 +1596,7 @@ CITATION_HELPER_JS = r'''
                             const el = citeOverlayEl();
                             el.textContent = '';
                             for (const p of picked) {
+                                if (p.unknown) { el.appendChild(citeUnknownRowEl(p)); continue; }
                                 el.appendChild(citeItemEl(p.src, p.url, citeDomain(p.url)));
                             }
                             /* Keep unresolvable indices visible rather than dropping them: a
@@ -1981,7 +2168,32 @@ CITATION_HELPER_JS = r'''
 
                            Runs separated by a dropped provenance marker merge, because
                            coalescePlain has already removed the "[*]" and the whitespace
-                           around it collapses: nothing visible separates the two. */
+                           around it collapses: nothing visible separates the two.
+
+                           A lone comma between two markers also merges. A model that means
+                           one claim with two references writes them as a list -- "averages
+                           $21,549 [5], [22]" -- and the reader is not being told two
+                           separate things; the comma is chrome around the pair exactly as
+                           the space is. Drawing a chip per marker renders that as
+                           "(cargurus.com), (caranddriver.com)", where one badge reading
+                           "(cargurus.com +1)" is the honest picture. Over real answers this
+                           separator was the whole of the adjacency problem: 9
+                           comma-separated pairs across 36 answers, and no pair with
+                           literally nothing between it.
+
+                           Only a comma that carries nothing else merges, so "sells 5% [1],
+                           ships 10% [2]" keeps two badges -- the gap there holds a claim,
+                           not just punctuation. A semicolon is excluded on purpose: it
+                           joins independent clauses often enough that two badges is the
+                           correct reading, and no semicolon-separated pair appeared in the
+                           corpus to argue otherwise.
+
+                           Delimiters are NOT transparent, deliberately. A "**" that pairs
+                           is invisible, but a "**" that does not pair is literal text the
+                           reader sees -- and which of the two it is cannot be answered
+                           without running the whole pairing pass. Merging across a
+                           delimiter would risk deleting characters the reader can see, so
+                           emphasis around a marker keeps the badges separate. */
                         function coalesceCites(toks) {
                             const merged = [];
                             for (const tk of toks) {
@@ -1994,6 +2206,21 @@ CITATION_HELPER_JS = r'''
                                     if (j > 0 && merged[j - 1].t === 'cite') {
                                         merged[j - 1].v += merged.slice(j).map((x) => x.v).join('') + tk.v;
                                         merged.length = j;
+                                        continue;
+                                    }
+                                    /* Or a lone comma sits there: fold the comma and this
+                                       marker into the earlier badge. The comma reaches here
+                                       as a 'text' token, because coalescePlain only holds
+                                       pure-whitespace runs as 'ws'. The merge also has to
+                                       be mirrored in citeGroups, which re-groups the
+                                       combined marker text -- a rule honoured in only one
+                                       of the two is a rule that does not exist. */
+                                    if (j === merged.length && j >= 2
+                                        && merged[j - 1].t === 'text'
+                                        && CITE_SEPARATOR_RX.test(merged[j - 1].v)
+                                        && merged[j - 2].t === 'cite') {
+                                        merged[j - 2].v += merged[j - 1].v + tk.v;
+                                        merged.length = j - 1;
                                         continue;
                                     }
                                     merged.push({ t: 'cite', v: tk.v });
@@ -5821,6 +6048,69 @@ class SXNGPlugin(Plugin):
     #: two-line clamp rarely has to cut mid-sentence.
     CITATION_SNIPPET_CHARS = 220
 
+    #: Engine failure names SearXNG records, mapped to what the reader can act on.
+    #: SearXNG stores the exception's qualified name in `unresponsive_engines`, so
+    #: the class name is the only available signal -- there is no status code on
+    #: the tuple. Naming the status the class stands for (rather than printing
+    #: "SearxEngineTooManyRequestsException") is what makes the hover menu worth
+    #: opening; a reader who sees "429" knows to retry later, and one who sees
+    #: the class name learns nothing they can act on.
+    _ENGINE_FAILURE_LABELS = (
+        ('SearxEngineCaptchaException', 'CAPTCHA'),
+        ('SearxEngineTooManyRequestsException', 'HTTP 429'),
+        ('SearxEngineAccessDeniedException', 'HTTP 403'),
+        ('SearxEngineAPIException', 'API error'),
+        ('SearxEngineTimeoutException', 'timeout'),
+        ('SearxEngineConnectionException', 'connection error'),
+        ('SearxEngineResponseException', 'bad response'),
+        ('timeout', 'timeout'),
+    )
+
+    #: Longest reason string handed to the page. It is serialised into every
+    #: search page, so an engine list that goes on forever is trimmed rather
+    #: than shipped whole.
+    _ENGINE_FAILURE_CHARS = 160
+
+    def _engine_failure_reason(self, search):
+        """Why the sources are missing, in words a reader can act on.
+
+        Only used when a pill cannot resolve, and only worth computing then: an
+        answer whose citations all work should not pay for this. SearXNG keeps
+        the engines that failed this query -- and why -- on the result
+        container, which is the same information the page's own engine-status
+        strip renders. Rate-limited engines are the ordinary cause here (a
+        suspended engine returns no organic results, which is what leaves the
+        model with nothing to cite), so "429" is usually the true answer
+        rather than a guess.
+
+        Returns '' when SearXNG recorded nothing, which the client renders as
+        the neutral reason rather than inventing one.
+        """
+        container = getattr(search, 'result_container', None)
+        failed = getattr(container, 'unresponsive_engines', None) or ()
+        parts = []
+        for entry in failed:
+            try:
+                name, error_type = entry[0], entry[1]
+            except (IndexError, TypeError):
+                continue
+            label = ''
+            for needle, human in self._ENGINE_FAILURE_LABELS:
+                if needle in error_type:
+                    label = human
+                    break
+            if not label:
+                # Unknown failure: keep the tail of the class name rather than
+                # dropping the engine, so a new exception type still surfaces.
+                label = error_type.rsplit('.', 1)[-1] or 'error'
+            parts.append(f"{name}: {label}")
+        if not parts:
+            return ''
+        reason = ", ".join(sorted(parts))
+        if len(reason) > self._ENGINE_FAILURE_CHARS:
+            reason = reason[:self._ENGINE_FAILURE_CHARS - 1].rstrip(' ,') + '\u2026'
+        return reason
+
     def _favicon_proxy_url(self, authority):
         """Signed /favicon_proxy URL for a host, or '' when favicons are off.
 
@@ -5926,11 +6216,17 @@ class SXNGPlugin(Plugin):
             context_results = clean_results[:total_context_count]
             raw_urls = [r.get('url', '') for r in context_results]
             citation_sources = self._citation_sources(context_results)
+            # Why a pill might not resolve, in words. Computed here, on the page
+            # render, because this is the only place that can see which engines
+            # failed this query -- the browser cannot, and a client-side guess
+            # would be a diagnosis invented after the fact.
+            citation_reason = self._engine_failure_reason(search)
             
             js_q = safe_json(q_clean)
             js_lang = safe_json(lang)
             js_urls = safe_json(raw_urls)
             js_sources = safe_json(citation_sources)
+            js_cite_reason = safe_json(citation_reason)
             js_b64_context = safe_json(b64_context)
             js_tk = safe_json(tk)
             js_script_root = safe_json((request.script_root if request else '').rstrip('/'))
@@ -5993,6 +6289,7 @@ class SXNGPlugin(Plugin):
                 .replace("__JS_SOURCES__", js_sources) \
                 .replace("__RESEARCH_OPEN__", json.dumps(RESEARCH_OPEN_TOKEN)) \
                 .replace("__RESEARCH_CLOSE__", json.dumps(RESEARCH_CLOSE_TOKEN)) \
+                .replace('"__CITE_REASON__"', js_cite_reason) \
                 .replace("__B64_CONTEXT__", js_b64_context) \
                 .replace("__JS_Q__", js_q)
 

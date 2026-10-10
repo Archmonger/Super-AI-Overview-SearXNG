@@ -138,14 +138,42 @@
                             color: var(--sxng-cite-snip-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.6));
                             font-size: 0.86em;
                         }
-                        /* A pill whose sources are all gone (a cached answer replayed
-                           without its source list) degrades to the plain "[1]" it used to
-                           be rather than showing a chip that opens onto nothing. */
-                        .sxng-cite.sxng-cite-bare .sxng-cite-btn {
-                            background: transparent; border-color: transparent;
-                            padding-inline: 0.15rem; cursor: help;
+                        /* THE UNRESOLVED PILL -- a marker the page could not match to a
+                           source. The rule that used to sit here targeted
+                           .sxng-cite-bare, a class nothing ever added, so a pill whose
+                           sources were all gone styled nothing and the marker fell back to
+                           raw "[1]" text.
+
+                           Deliberately still a pill: hiding the citation entirely would
+                           make a hallucinated "[99]" and a well-sourced claim look
+                           identical, and would silently shorten an answer whose research
+                           span was truncated. But it is visibly NOT a source chip -- no
+                           fill, a dashed edge, muted glyph -- so a reader does not trust
+                           it the way they trust a domain they can click. cursor: help is
+                           the promise that hovering pays; the menu explains why. */
+                        .sxng-cite.sxng-cite-unresolved .sxng-cite-btn {
+                            background: transparent;
+                            border-style: dashed;
+                            border-color: var(--sxng-cite-border, var(--sxng-surface-soft));
+                            font-weight: 500;
+                            font-style: italic;
+                            cursor: help;
                         }
-                        .sxng-cite.sxng-cite-bare .sxng-cite-glyph { display: none; }
+                        .sxng-cite.sxng-cite-unresolved .sxng-cite-btn:hover {
+                            background: transparent;
+                            border-style: dashed;
+                        }
+                        .sxng-cite.sxng-cite-unresolved .sxng-cite-glyph { opacity: 0.3; }
+
+                        /* The menu row for a source that does not exist. Not a link, so it
+                           must not invite the pointer: no hover background, and a muted
+                           label so it does not read as a clickable title. */
+                        .sxng-cite-item-unknown { cursor: help; }
+                        .sxng-cite-item-unknown:hover { background: transparent; }
+                        .sxng-cite-item-unknown .sxng-cite-domain {
+                            color: var(--sxng-cite-snip-font, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.6));
+                            font-style: italic;
+                        }
 
                         /* The menu is one body-level fixed overlay shared by every badge
                            (see the note in the renderer for why it cannot be a child of the

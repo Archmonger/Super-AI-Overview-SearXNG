@@ -14,7 +14,32 @@
 
                            Runs separated by a dropped provenance marker merge, because
                            coalescePlain has already removed the "[*]" and the whitespace
-                           around it collapses: nothing visible separates the two. */
+                           around it collapses: nothing visible separates the two.
+
+                           A lone comma between two markers also merges. A model that means
+                           one claim with two references writes them as a list -- "averages
+                           $21,549 [5], [22]" -- and the reader is not being told two
+                           separate things; the comma is chrome around the pair exactly as
+                           the space is. Drawing a chip per marker renders that as
+                           "(cargurus.com), (caranddriver.com)", where one badge reading
+                           "(cargurus.com +1)" is the honest picture. Over real answers this
+                           separator was the whole of the adjacency problem: 9
+                           comma-separated pairs across 36 answers, and no pair with
+                           literally nothing between it.
+
+                           Only a comma that carries nothing else merges, so "sells 5% [1],
+                           ships 10% [2]" keeps two badges -- the gap there holds a claim,
+                           not just punctuation. A semicolon is excluded on purpose: it
+                           joins independent clauses often enough that two badges is the
+                           correct reading, and no semicolon-separated pair appeared in the
+                           corpus to argue otherwise.
+
+                           Delimiters are NOT transparent, deliberately. A "**" that pairs
+                           is invisible, but a "**" that does not pair is literal text the
+                           reader sees -- and which of the two it is cannot be answered
+                           without running the whole pairing pass. Merging across a
+                           delimiter would risk deleting characters the reader can see, so
+                           emphasis around a marker keeps the badges separate. */
                         function coalesceCites(toks) {
                             const merged = [];
                             for (const tk of toks) {
@@ -27,6 +52,21 @@
                                     if (j > 0 && merged[j - 1].t === 'cite') {
                                         merged[j - 1].v += merged.slice(j).map((x) => x.v).join('') + tk.v;
                                         merged.length = j;
+                                        continue;
+                                    }
+                                    /* Or a lone comma sits there: fold the comma and this
+                                       marker into the earlier badge. The comma reaches here
+                                       as a 'text' token, because coalescePlain only holds
+                                       pure-whitespace runs as 'ws'. The merge also has to
+                                       be mirrored in citeGroups, which re-groups the
+                                       combined marker text -- a rule honoured in only one
+                                       of the two is a rule that does not exist. */
+                                    if (j === merged.length && j >= 2
+                                        && merged[j - 1].t === 'text'
+                                        && CITE_SEPARATOR_RX.test(merged[j - 1].v)
+                                        && merged[j - 2].t === 'cite') {
+                                        merged[j - 2].v += merged[j - 1].v + tk.v;
+                                        merged.length = j - 1;
                                         continue;
                                     }
                                     merged.push({ t: 'cite', v: tk.v });

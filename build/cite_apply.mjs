@@ -41,9 +41,31 @@ sub(`            js_urls = safe_json(raw_urls)`,
     `            js_urls = safe_json(raw_urls)
             js_sources = safe_json(citation_sources)`, 'sources/serialise');
 
+sub(`            raw_urls = [r.get('url', '') for r in context_results]
+            citation_sources = self._citation_sources(context_results)`,
+    `            raw_urls = [r.get('url', '') for r in context_results]
+            citation_sources = self._citation_sources(context_results)
+            # Why a pill might not resolve, in words. Computed here, on the page
+            # render, because this is the only place that can see which engines
+            # failed this query -- the browser cannot, and a client-side guess
+            # would be a diagnosis invented after the fact.
+            citation_reason = self._engine_failure_reason(search)`,
+    'sources/failure-reason');
+
+sub(`            js_sources = safe_json(citation_sources)`,
+    `            js_sources = safe_json(citation_sources)
+            js_cite_reason = safe_json(citation_reason)`, 'sources/serialise-reason');
+
 sub(`                .replace("__JS_URLS__", js_urls) \\`,
     `                .replace("__JS_URLS__", js_urls) \\
                 .replace("__JS_SOURCES__", js_sources) \\`, 'sources/template');
+
+/* Runs after 'sources/template' because its anchor is the line that sub just
+   wrote: an applier that anchors on output it has not produced yet fails with
+   "anchor not found", which is exactly the loud failure the anchors exist for. */
+sub(`                .replace("__JS_SOURCES__", js_sources) \\`,
+    `                .replace("__JS_SOURCES__", js_sources) \\
+                .replace('"__CITE_REASON__"', js_cite_reason) \\`, 'sources/template-reason');
 
 /* ---- 3. client declaration + follow-up growth --------------------------- */
 sub(`    let urls = __JS_URLS__;\n`, F('js_sources.txt') + '\n', 'sources/client-decl');
@@ -144,8 +166,39 @@ for (const [n, want] of [
     ['function citeFaviconEl(', 1], ['def _citation_sources', 1],
     ['def _favicon_proxy_url', 1], ['__JS_SOURCES__', 2],
     ["'new_sources'", 1], ['citeOnPointerOver', 2], ['citeBindDismiss()', 2],
-    ['sxng-cite-menu-open', 3], ['__sxng_cite_text', 2],
+    ['sxng-cite-menu-open', 3],
+    /* The copy contract, asserted as an assignment per pill shape rather than as a
+       bare substring count: a resolved badge and an unresolved one must BOTH hand
+       the literal markers back, and a count of the bare name also matches prose
+       that merely mentions it, which is how it came to be wrong the first time
+       the second shape was added. */
+    ['__sxng_cite_text = ', 2], ['n.__sxng_cite_text', 1],
+    /* The unresolved pill must be reachable, not merely defined. */
+    ['function citeUnknownPillEl(', 1], ['function citeUnknownRowEl(', 1],
+    /* Anchored on the call, not the bare name: the definition contains the call
+       as a substring, so counting the name alone reports 2 for 1. */
+    ['appendChild(citeUnknownPillEl(nums, raw, urls))', 1], ['appendChild(citeUnknownRowEl(p))', 1],
+    ['why: citeUnknownWhy(n, urls)', 1],
+    ['def _engine_failure_reason', 1], ['__CITE_REASON__', 2],
+    /* The reason's whole path, asserted at each hop: computed, serialised,
+       substituted, and received. A mutant that stopped computing it survived
+       every browser suite, because the client tests inject the string through
+       the harness and never run post_search -- which is exactly the gap these
+       four lines close, and the same reason the __JS_SOURCES__ wiring is
+       spelled out below rather than trusted. */
+    ['citation_reason = self._engine_failure_reason(search)', 1],
+    ['js_cite_reason = safe_json(citation_reason)', 1],
+    ['.replace(\'"__CITE_REASON__"\', js_cite_reason)', 1],
+    ['CITE_UNRESOLVED_REASON = "__CITE_REASON__"', 1],
 ]) { const got = count(n); if (got !== want) bad.push(n + ' -> ' + got + 'x (want ' + want + ')'); }
+
+/* An unresolved citation must never render as raw marker text again: the whole
+   point of the pill is that the reader stops seeing "[1]" as prose. citeLiteral
+   stays defined for callers that legitimately want literal text, but nothing in
+   the pill path may reach for it. */
+if (/for \(const n of literal\) fragment\.appendChild\(citeLiteral/.test(S)) {
+    bad.push('unresolved citation still falls back to literal marker text');
+}
 
 /* the old numeric anchors must be gone */
 if (/a\.textContent = \`\[\$\{n\.trim\(\)\}\]\`/.test(S)) bad.push('old numeric citation anchor survives');

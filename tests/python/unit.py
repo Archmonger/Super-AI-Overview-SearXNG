@@ -63,6 +63,70 @@ try:
 except AttributeError:
     ck("captured missing attr raises", True)
 
+# ---- why a citation could not resolve ------------------------------------
+#
+# The hover text on an unresolved pill is the only thing that tells a reader
+# their engines were rate-limited rather than the model being wrong, so the
+# mapping from SearXNG's exception names to human labels is worth asserting on
+# its own. Nothing else covers it: the browser suites inject the reason string
+# through the harness and never run the server that produces it, so a mutation
+# that stopped computing it left every browser suite green.
+#
+# __new__ rather than the constructor: _load_config reads the environment and
+# opens the answer cache, none of which this pure mapping depends on.
+class _Search:
+    def __init__(self, entries):
+        self.result_container = types.SimpleNamespace(unresponsive_engines=list(entries))
+
+EFR = m.SXNGPlugin._engine_failure_reason
+blank = object.__new__(m.SXNGPlugin)
+
+ck("no engines recorded yields no reason", EFR(blank, _Search([])) == "",
+   repr(EFR(blank, _Search([]))))
+ck("a missing result container is not an error",
+   EFR(blank, types.SimpleNamespace(result_container=None)) == "")
+ck("no result container attribute at all is not an error", EFR(blank, object()) == "")
+ck("a rate limit is named as an HTTP status",
+   EFR(blank, _Search([("google", "searx.exceptions.SearxEngineTooManyRequestsException", False)]))
+   == "google: HTTP 429",
+   EFR(blank, _Search([("google", "searx.exceptions.SearxEngineTooManyRequestsException", False)])))
+ck("a captcha is named as a captcha, not as a bare status",
+   "CAPTCHA" in EFR(blank, _Search([("google", "searx.exceptions.SearxEngineCaptchaException", True)])))
+ck("access denied reads as HTTP 403",
+   EFR(blank, _Search([("ddg", "searx.exceptions.SearxEngineAccessDeniedException", False)]))
+   == "ddg: HTTP 403")
+ck("a bare timeout string maps too",
+   EFR(blank, _Search([("bing", "timeout", False)])) == "bing: timeout")
+ck("an unknown exception keeps its class tail rather than vanishing",
+   EFR(blank, _Search([("x", "searx.exceptions.SearxEngineXPathException", False)]))
+   == "x: SearxEngineXPathException",
+   EFR(blank, _Search([("x", "searx.exceptions.SearxEngineXPathException", False)])))
+ck("an empty error type still names the engine",
+   EFR(blank, _Search([("y", "", False)])) == "y: error", repr(EFR(blank, _Search([("y", "", False)]))))
+ck("several engines are joined deterministically",
+   EFR(blank, _Search([("zeta", "timeout", False), ("alpha", "timeout", False)]))
+   == "alpha: timeout, zeta: timeout",
+   EFR(blank, _Search([("zeta", "timeout", False), ("alpha", "timeout", False)])))
+
+many = EFR(blank, _Search([("engine%02d" % i, "searx.exceptions.SearxEngineTooManyRequestsException", False)
+                           for i in range(40)]))
+ck("the reason is bounded so it cannot bloat every search page",
+   len(many) <= m.SXNGPlugin._ENGINE_FAILURE_CHARS,
+   "%d > %d" % (len(many), m.SXNGPlugin._ENGINE_FAILURE_CHARS))
+ck("a trimmed reason ends cleanly, not on a dangling separator",
+   many.endswith("\u2026") and not many.endswith(" \u2026") and not many.endswith(","),
+   repr(many[-12:]))
+# SearXNG appends "(suspended_time=86400)" to these messages, so the label has
+# to survive the suffix rather than match the class name exactly.
+ck("a suspended_time suffix does not defeat the label",
+   EFR(blank, _Search([("g", "searx.exceptions.SearxEngineTooManyRequestsException"
+                        " (suspended_time=3660)", True)])) == "g: HTTP 429",
+   EFR(blank, _Search([("g", "searx.exceptions.SearxEngineTooManyRequestsException"
+                        " (suspended_time=3660)", True)])))
+ck("a malformed entry is skipped, and the good ones survive",
+   EFR(blank, _Search([("ok", "timeout", False), ("broken",), None])) == "ok: timeout",
+   repr(EFR(blank, _Search([("ok", "timeout", False), ("broken",), None]))))
+
 ck("budget positive", m.WEB_SEARCH_BUDGET_SEC > 0)
 ck("call budget sane", 1 <= m.WEB_SEARCH_MAX_CALLS_DEFAULT <= m.WEB_SEARCH_MAX_CALLS_CAP <= 8)
 ck("round backstop still bounds rounds", 1 <= m.WEB_SEARCH_MAX_ROUNDS_CAP <= 8)

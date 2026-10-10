@@ -56,7 +56,11 @@ export function cardHtml({ collapsed = true, context = '', q = 'capital cities',
         { u: 'https://en.wikipedia.org/wiki/Paris', t: 'Paris - Wikipedia', s: 'Paris is the capital and most populous city in France, with a population of 2.1 million in 2024.', f: '/favicon_proxy?authority=en.wikipedia.org&h=aaa' },
         { u: 'https://www.france.fr/en/paris', t: 'Paris | France.fr', s: 'The City of Light: monuments, museums and the Seine.', f: '/favicon_proxy?authority=france.fr&h=bbb' },
         { u: 'https://very.long.subdomain.example-for-truncation-testing.co.uk/depth/page?x=1', t: '', s: '', f: '' },
-    ] } = {}) {
+    ],
+    /* What the server injects as the reason a source list came back empty
+       (post_search's _engine_failure_reason). '' is the ordinary value: engines
+       reported nothing failed, which is also the shape of a cached answer. */
+    citeReason = '' } = {}) {
     const b64 = Buffer.from(context, 'utf8').toString('base64');
     const raw = pyStr("html_payload = f'''", "\n            '''");
     /* The hook the server injects at end-of-stream, read out of the source rather
@@ -73,6 +77,11 @@ export function cardHtml({ collapsed = true, context = '', q = 'capital cities',
         .replace('__RESEARCH_OPEN__', safeJson(RESEARCH_OPEN))
         .replace('__RESEARCH_CLOSE__', safeJson(RESEARCH_CLOSE))
         .replace('__CITATION_HELPER_JS__', HELPER).replace('__HIDE_NATIVE_JS__', '')
+        /* Same shape production uses: the token is quoted in the helper, and the
+           server substitutes a JSON string for the whole quoted literal. Skipping
+           this leaves the literal "__CITE_REASON__" in the page, which the reason
+           assertions would then read as a real reason. */
+        .replace('"__CITE_REASON__"', safeJson(citeReason))
         .replace('__INTERACTIVE_JS_INIT__', IJS)
         .replace('__STREAM_FN_SIG__', 'async function startStream(overrideQ = null, prevAnswer = null, auxContext = null)')
         .replace('__STREAM_Q__', 'overrideQ || q_init').replace('__STREAM_BODY__', ', prev_answer: prevAnswer')

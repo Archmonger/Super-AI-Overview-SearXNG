@@ -294,6 +294,43 @@ check('[1, 2] is one badge, +1, and two menu links', 'cite-multi',
   one('c [1, 2]') + ' || ' + pillHtml('c [1, 2]'));
 check('adjacent [1][2] collapse into a single badge', 'cite-adjacent',
   pills('c [1][2]').length === 1 && one('c [1][2]').includes('+1'), one('c [1][2]'));
+check('[1] [2] separated by a space collapse into a single badge', 'cite-adjacent-space',
+  pills('c [1] [2]').length === 1 && one('c [1] [2]').includes('+1'), one('c [1] [2]'));
+
+/* The comma merge -- the shape that actually shipped broken. "averages $21,549
+   [5], [22]" is one claim with two references, and two chips rendered it as
+   "(cargurus.com), (caranddriver.com)". Asserted here at three levels because
+   the merge lives in two places that must agree (coalesceCites folds the
+   tokens, citeGroups re-groups the combined text): a rule honoured in only one
+   of them is a rule that does not exist, and a mutant removing either was
+   caught by nothing until these existed. */
+check('a comma between two markers merges into one badge', 'cite-comma',
+  pills('c [1], [2]').length === 1 && one('c [1], [2]').includes('+1'), one('c [1], [2]'));
+check('a comma with no space merges too', 'cite-comma-nospace',
+  pills('c [1],[2]').length === 1 && one('c [1],[2]').includes('+1'), one('c [1],[2]'));
+check('the merged comma leaves no stray punctuation in the prose', 'cite-comma-no-chrome',
+  !/,/.test(one('c [1], [2]').replace(/class="[^"]*"/g, '').replace(/<[^>]*>/g, ' ')),
+  one('c [1], [2]'));
+check('the merged pair counts BOTH sources in the menu', 'cite-comma-menu',
+  pillHtml('c [1], [2]').includes('ex.com/a') && pillHtml('c [1], [2]').includes('ex.com/b'),
+  pillHtml('c [1], [2]'));
+check('the merged pair hands both literal markers to the copy contract', 'cite-comma-copy',
+  (pills('c [1], [2]')[0] || {}).__sxng_cite_text === '[1], [2]',
+  JSON.stringify((pills('c [1], [2]')[0] || {}).__sxng_cite_text));
+/* The guard rail: a comma that carries a second claim must NOT merge, or the
+   badge would silently merge two unrelated citations into one. */
+check('a comma followed by more prose does not merge', 'cite-comma-not-merge',
+  pills('c [1], sells 5% [2]').length === 2, one('c [1], sells 5% [2]'));
+check('a semicolon keeps two badges (independent clauses)', 'cite-semicolon',
+  pills('c [1]; [2]').length === 2, one('c [1]; [2]'));
+check('words between two markers keep two badges', 'cite-words-apart',
+  pills('c [1] and then [2]').length === 2, one('c [1] and then [2]'));
+/* Measured limitation, stated rather than hidden: an emphasis delimiter between
+   two markers blocks the merge, because whether "**" is visible text or invisible
+   markup is not knowable until the pairing pass runs -- and the pairing pass
+   runs after this decision. Zero instances of this shape in 46 real answers. */
+check('emphasis between markers keeps two badges (delimiter opacity)', 'cite-emphasis-no-merge',
+  pills('c **[1]** **[2]**').length === 2, one('c **[1]** **[2]**'));
 check('a lone source shows no count', 'cite-single-nocount',
   !one('c [1]').includes('sxng-cite-more'), one('c [1]'));
 check('the menu carries title and snippet', 'cite-menu-content',
@@ -302,8 +339,24 @@ check('the menu carries title and snippet', 'cite-menu-content',
 check('[*] is dropped (general-knowledge marker)', 'cite-star',
   !one('c [*]').includes('[*]'), one('c [*]'));
 check('[INFOBOX] is dropped', 'cite-infobox', !one('c [INFOBOX]').includes('INFOBOX'), one('c [INFOBOX]'));
-check('out-of-range citation stays literal text', 'cite-oob',
-  one('c [99]').includes('[99]') && !one('c [99]').includes('href="https://ex.com/z"'), one('c [99]'));
+/* An unresolvable marker no longer renders as literal "[99]" -- raw marker text
+   was precisely the "broken RAG source bleeding through" the pill replaces. It
+   becomes an unresolved placeholder: no numeric text in the answer, no link,
+   because there is nowhere honest to send the reader. */
+check('out-of-range citation renders as an unresolved pill, not literal text', 'cite-oob',
+  !one('c [99]').includes('[99]')
+  && !one('c [99]').includes('href="https://ex.com/z"')
+  && one('c [99]').includes('sxng-cite-unresolved')
+  && pills('c [99]').length === 1, one('c [99]'));
+check('the unresolved pill names the real cause', 'cite-oob-why',
+  pillHtml('c [99]').includes('Could not resolve source')
+  && pillHtml('c [99]').includes('matches none of them'), pillHtml('c [99]'));
+check('the unresolved pill is not a link', 'cite-oob-nolink',
+  !/<a\b/.test(pillHtml('c [99]')), pillHtml('c [99]'));
+/* The copy contract survives the pill: what the model wrote is what pastes. */
+check('an unresolved pill still hands back the literal marker for copy', 'cite-oob-copy',
+  (pills('c [99]')[0] || {}).__sxng_cite_text === '[99]',
+  JSON.stringify((pills('c [99]')[0] || {}).__sxng_cite_text));
 check('citation works INSIDE emphasis (was impossible before)', 'cite-nested',
   norm(one('**bold [1]**')).includes('<strong>') && pills('**bold [1]**').length === 1, norm(one('**bold [1]**')));
 check('citation works inside a table cell', 'cite-table',

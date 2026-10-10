@@ -104,6 +104,66 @@ console.log('\n=== BADGE SHAPE ===');
     } finally { await t.close(); }
 }
 {
+    /* THE DEGRADED PAGE -- the case the user reported as "raw RAG markdown
+       bleeding into the response". When the engines return nothing, the page
+       has no urls and no sources, so EVERY marker is unresolvable. This used to
+       print the answer as prose studded with [1][2] [5], [7]: measured at 4.7%
+       of rendered characters across 31 of 36 real answers.
+
+       The server now also injects why (post_search's _engine_failure_reason),
+       which the browser cannot know on its own. Asserting it here through a
+       real render is the only way to catch the reason being computed and then
+       never reaching the page -- a substitution that silently stops happening
+       still produces a valid page and a valid-looking pill. */
+    const t = await withCard('Pricing averages $21,549 [5], [22] per year.', 'light', {
+        card: { urls: [], sources: [], citeReason: 'wikipedia: HTTP 429, google: timeout' },
+    });
+    try {
+        await waitDone(t.page);
+        const txt = await t.page.evaluate(() => document.getElementById('sxng-stream-data').textContent);
+        check('degraded page shows no raw markers at all', !/\[\d/.test(txt), JSON.stringify(txt));
+        check('degraded page merges the comma pair into ONE placeholder pill',
+              await t.page.evaluate(() => document.querySelectorAll('.sxng-cite-unresolved').length) === 1,
+              'expected exactly 1 unresolved pill');
+        check('the placeholder reads as unknown, not as a domain',
+              await t.page.evaluate(() => ((document.querySelector('.sxng-cite-label') || {}).textContent || '')) === 'unknown',
+              'label wrong');
+        const btn = await t.page.$('.sxng-cite-unresolved .sxng-cite-btn');
+        await btn.hover();
+        await new Promise(r => setTimeout(r, 450));
+        const menu = await t.page.evaluate(() => (document.querySelector('.sxng-cite-menu') || {}).textContent || '');
+        check('the menu carries the server-supplied engine reason',
+              /HTTP 429/.test(menu) && /timeout/.test(menu), JSON.stringify(menu.slice(0, 180)));
+        check('the reason is attributed to the search, not to the model',
+              /no source was returned for this search/.test(menu), JSON.stringify(menu.slice(0, 180)));
+        check('the degraded pill offers no link to follow',
+              await t.page.evaluate(() => {
+                  const m = document.querySelector('.sxng-cite-menu');
+                  return m ? m.querySelectorAll('a').length : -1;
+              }) === 0, 'anchor present');
+    } finally { await t.close(); }
+}
+{
+    /* Same degraded shape with NO recorded engine failure -- an answer replayed
+       from the cache has prose and no source list, and nothing actually failed.
+       The pill must then admit it does not know rather than invent a cause:
+       asserting the absence is what keeps the reason string from becoming a
+       guess the plugin ships to every visitor. */
+    const t = await withCard('An answer replayed from cache cites [3].', 'light', {
+        card: { urls: [], sources: [] },
+    });
+    try {
+        await waitDone(t.page);
+        const btn = await t.page.$('.sxng-cite-unresolved .sxng-cite-btn');
+        if (btn) { await btn.hover(); await new Promise(r => setTimeout(r, 450)); }
+        const menu = await t.page.evaluate(() => (document.querySelector('.sxng-cite-menu') || {}).textContent || '');
+        check('with no recorded failure the menu says no source was returned',
+              /no source was returned for this search/.test(menu), JSON.stringify(menu.slice(0, 160)));
+        check('and invents no HTTP status', !/HTTP \d|429|rate/i.test(menu), JSON.stringify(menu.slice(0, 160)));
+        check('and the raw token never reaches the page', !/__CITE_REASON__/.test(menu), 'placeholder leaked');
+    } finally { await t.close(); }
+}
+{
     const t = await withCard('Sentence [1, 2] and adjacent [1][2] apart [3].', 'light');
     try {
         await waitDone(t.page);
@@ -117,13 +177,39 @@ console.log('\n=== BADGE SHAPE ===');
     } finally { await t.close(); }
 }
 {
+    /* Unresolvable markers no longer print as raw "[99]"/"[0]" text -- that raw
+       markup was the "broken RAG source bleeding into the response" the pill
+       replaces. Each becomes one placeholder pill whose menu names the real
+       cause. The valid marker still gets a real badge, and the two kinds must
+       not be confused with each other. */
     const t = await withCard('Valid [1] and bogus [99] and zero [0].', 'light');
     try {
         await waitDone(t.page);
         const p = await pills(t.page);
-        check('out-of-range markers stay literal', (await t.page.evaluate(() => document.getElementById('sxng-stream-data').textContent)).includes('[99]'), 'no [99]');
-        check('zero index stays literal', (await t.page.evaluate(() => document.getElementById('sxng-stream-data').textContent)).includes('[0]'), 'no [0]');
-        check('the valid one still became a badge', p.length === 1, JSON.stringify(p));
+        const txt = await t.page.evaluate(() => document.getElementById('sxng-stream-data').textContent);
+        check('no raw numeric markers survive in the answer', !/\[\d/.test(txt), JSON.stringify(txt));
+        check('the valid one still became a real badge', p.length === 3 && p[0].cls === 'sxng-cite sxng-cite-1'
+              && p[0].label === 'en.wikipedia.org', JSON.stringify(p));
+        check('the two bogus markers became unresolved pills',
+              p.slice(1).every(x => /sxng-cite-unresolved/.test(x.cls)) && p[1].label === 'unknown',
+              JSON.stringify(p.slice(1)));
+        check('an unresolved pill is not focusable as a source link',
+              await t.page.evaluate(() => !document.querySelector('.sxng-cite-unresolved a')), 'has an anchor');
+        /* Hover each and confirm the menu blames the right thing: [99] is the
+           model's arithmetic, not the search engines. */
+        const reasons = [];
+        for (const sel of ['.sxng-cite-99 .sxng-cite-btn', '.sxng-cite-x .sxng-cite-btn']) {
+            const h = await t.page.$(sel);
+            if (!h) { reasons.push('MISSING ' + sel); continue; }
+            await h.hover();
+            await new Promise(r => setTimeout(r, 420));
+            reasons.push(await t.page.evaluate(() => (document.querySelector('.sxng-cite-menu') || {}).textContent || ''));
+        }
+        check('an out-of-range marker is blamed on the model, not on the engines',
+              /matches none of them/.test(reasons[0] || '') && !/429|rate|HTTP/.test(reasons[0] || ''),
+              JSON.stringify(reasons[0]));
+        check('a zero index is named as an invalid reference',
+              /not a valid reference/.test(reasons[1] || ''), JSON.stringify(reasons[1]));
     } finally { await t.close(); }
 }
 
@@ -363,8 +449,38 @@ console.log('\n=== XSS ===');
         check('no injected img/svg', r.realImg === 0 && r.realSvg === 0, JSON.stringify(r));
         check('no javascript: href survives', r.jsHref === 0, JSON.stringify(r));
         check('markup renders as inert text', /<img src=x onerror=alert\(1\)>/.test(r.textShown), JSON.stringify(r.textShown.slice(0, 120)));
-        /* A javascript: url as the *citation target* must not become a link. */
-        check('badge dropped the unresolvable javascript: index', await page.evaluate(() => document.getElementById('sxng-stream-data').textContent.includes('[2]')), 'js index vanished');
+        /* A javascript: url as the *citation target* must never become a link. It
+           now renders as an unresolved pill rather than literal "[2]" -- the
+           security property is unchanged (still no href anywhere), and the reader
+           is told the recorded address is not a web link instead of seeing markup.
+
+           Hovering second is deliberate and load-bearing: the menu is ONE
+           body-level overlay shared by every badge, so whoever hovered last owns
+           its contents. Reading it after this hover would return the unresolved
+           row and quietly drop every poisoned-metadata assertion above; reading it
+           before would return the poison and drop the reason text. */
+        const unresolvedBtn = await page.$('.sxng-cite-unresolved .sxng-cite-btn');
+        if (unresolvedBtn) {
+            await unresolvedBtn.hover();
+            await new Promise(r => setTimeout(r, 450));
+        }
+        const jsPill = await page.evaluate(() => {
+            const n = document.querySelector('.sxng-cite-unresolved');
+            if (!n) return null;
+            const menu = document.querySelector('.sxng-cite-menu');
+            return { cls: n.className, text: document.getElementById('sxng-stream-data').textContent,
+                     menuText: menu ? menu.textContent : '',
+                     anchors: menu ? menu.querySelectorAll('a').length : -1,
+                     raw: n.__sxng_cite_text };
+        });
+        check('the unresolvable javascript: index became an unresolved pill, not raw text',
+              !!jsPill && !jsPill.text.includes('[2]') && /sxng-cite-unresolved/.test(jsPill.cls),
+              JSON.stringify(jsPill));
+        check('its menu says the recorded address is not a web link',
+              !!jsPill && /is not a web link/.test(jsPill.menuText), JSON.stringify(jsPill && jsPill.menuText));
+        check('its menu offers no anchor to follow', !!jsPill && jsPill.anchors === 0, JSON.stringify(jsPill));
+        check('the javascript: marker still round-trips for copy',
+              !!jsPill && jsPill.raw === '[2]', JSON.stringify(jsPill && jsPill.raw));
     } finally { await browser.close(); srv.close(); }
 }
 

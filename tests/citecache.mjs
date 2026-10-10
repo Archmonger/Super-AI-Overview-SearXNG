@@ -102,27 +102,37 @@ const badges = await page.evaluate(() => [...document.querySelectorAll('.sxng-ci
 })));
 console.log('  (badges: ' + JSON.stringify(badges.map(b => b.raw + '=' + b.label + b.more)) + ')');
 
-/* [1] then [1, 2][3] (adjacent -> one badge) then [2]; [99] and [*] are not badges. */
-ok(badges.length === 3, 'three badges from the cached text', JSON.stringify(badges.map(b => b.raw)));
-ok(badges.map(b => b.raw).join('|') === '[1]|[1, 2][3]|[2]', 'each badge keeps the literal markers it replaced',
-   JSON.stringify(badges.map(b => b.raw)));
-ok(badges[0].label === 'en.wikipedia.org' && badges[0].more === '', 'single source: domain, no count', JSON.stringify(badges[0]));
-ok(badges[1].label === 'en.wikipedia.org' && badges[1].more === '+2',
-   'adjacent run collapses with the right extra count', JSON.stringify(badges[1]));
-ok(badges.every(b => b.picked.every(n => n >= 1 && n <= URLS.length)), 'resolved indices in range', JSON.stringify(badges.map(b => b.picked)));
+/* Three resolved badges -- [1], the adjacent run [1, 2][3], and [2] -- plus one
+   placeholder pill for [99]. The placeholder is a badge too: an unresolvable
+   marker is still rendered, just not as raw "[99]" text. [*] is dropped. */
+const resolved = badges.filter(b => !/sxng-cite-unresolved/.test(b.cls));
+const unresolved = badges.filter(b => /sxng-cite-unresolved/.test(b.cls));
+ok(resolved.length === 3, 'three resolved badges from the cached text', JSON.stringify(badges.map(b => b.raw)));
+ok(resolved.map(b => b.raw).join('|') === '[1]|[1, 2][3]|[2]', 'each badge keeps the literal markers it replaced',
+   JSON.stringify(resolved.map(b => b.raw)));
+ok(resolved[0].label === 'en.wikipedia.org' && resolved[0].more === '', 'single source: domain, no count', JSON.stringify(resolved[0]));
+ok(resolved[1].label === 'en.wikipedia.org' && resolved[1].more === '+2',
+   'adjacent run collapses with the right extra count', JSON.stringify(resolved[1]));
+ok(unresolved.length === 1 && unresolved[0].raw === '[99]' && unresolved[0].label === 'unknown',
+   'the out-of-range marker became one placeholder pill, not raw text', JSON.stringify(unresolved));
+ok(badges.length === 4, 'four badge nodes total (3 resolved + 1 placeholder)', JSON.stringify(badges.map(b => b.cls)));
+ok(resolved.every(b => b.picked.every(n => n >= 1 && n <= URLS.length)), 'resolved indices in range', JSON.stringify(resolved.map(b => b.picked)));
 ok(badges.every(b => b.h <= b.lh + 1 || b.lh === 0), 'badge fits one line-height', JSON.stringify(badges.map(b => [b.h, b.lh])));
 const text = await page.evaluate(() => document.getElementById('sxng-stream-data').textContent);
-/* Markers that RESOLVED must be gone; ones that could not resolve (99 is
-   beyond the source list) stay literal by design -- dropping them would hide a
-   claim the model made. Remove the known-unresolvable ones before checking. */
-const unresolvable = text.match(/\[99\]/g) || [];
-const leaksOnly = text.replace(/\[99\]/g, '');
-ok(!/\[\d{1,2}(?:\s*,\s*\d{1,2})*\]/.test(leaksOnly), 'resolved markers do not leak on the cached path',
-   (leaksOnly.match(/\[\d[^\]]*\]/g) || []).join(','));
-ok(unresolvable.length === 1, 'the unresolvable marker is the only numeric text left', unresolvable.join(','));
+/* THE CENTRAL ASSERTION OF THE PLACEHOLDER PILL: no marker text at all survives
+   on the cached path. An earlier build left the unresolvable "[99]" as literal
+   prose, which is the raw-RAG-source bleed the pill exists to remove -- and the
+   cached path was the worst offender, since a replayed answer has prose whose
+   indices were assigned by a run that is long gone. */
+ok(!/\[\d{1,2}(?:\s*,\s*\d{1,2})*\]/.test(text), 'no numeric marker text leaks on the cached path',
+   (text.match(/\[\d[^\]]*\]/g) || []).join(','));
 ok(!text.includes('[*]'), 'provenance marker dropped on the cached path');
-ok(text.includes('Unverified claim') && text.includes('[99]'), 'out-of-range marker degrades to literal text',
-   JSON.stringify(text.slice(text.indexOf('Unverified'), text.indexOf('Unverified') + 40)));
+ok(text.includes('Unverified claim') && text.includes('unknown'),
+   'the unresolvable claim keeps an affordance instead of raw markup',
+   JSON.stringify(text.slice(text.indexOf('Unverified'), text.indexOf('Unverified') + 46)));
+/* The copy contract still pastes what the model wrote, markers included. */
+ok(unresolved[0].raw === '[99]', 'the placeholder still hands its marker to the copy walker',
+   JSON.stringify(unresolved[0].raw));
 
 /* Block wrappers: the cached path must wrap per block, or a reloaded answer
    lays out differently from a streamed one (headings lose their top air). */

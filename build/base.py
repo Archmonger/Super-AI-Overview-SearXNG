@@ -82,7 +82,10 @@ SYSTEM_PROMPT = (
         "you can omit these sections if the first paragraph was completely sufficient at answering the user's "
         "query. A markdown horizontal line `---` is used to separate the first section from the additional "
         "section(s). Each additional section shall have a markdown formatted header and markdown formatted "
-        "content. Styling and layout rules above only applies to your first response. You have freedom to "
+        "content. Cite one claim with one bracketed list: write `[3, 7]`, never `[3], [7]` and never `[3] [7]`. "
+        "Two separate markers on one sentence read as two unrelated sources bolted onto it, and the comma "
+        "between them survives as visible punctuation. One claim, one bracket. Styling and layout rules above "
+        "only applies to your first response. You have freedom to "
         "style your follow-up responses in any manner; typically follow-up response will follow "
         "conversational layout and use markdown when needed."
 )

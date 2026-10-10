@@ -149,113 +149,36 @@ Three interactions worth knowing before you tune anything:
 - Thinking is only claimed for OpenAI-compatible endpoints. Gemini's streaming
   envelope is a different shape and is deliberately not covered.
 
-## Build
+## Contributing
 
-The artifact is generated, not hand-edited:
-
-```bash
-node tools/build.mjs           # rebuild super_ai_overview.py from build/base.py
-node tools/build.mjs --verify  # fail if the committed artifact drifted
-```
-
-Each feature lands as an applier under `build/` doing anchor-asserted string
-substitution. Every anchor must match exactly once or the applier exits non-zero.
-This matters more than it looks: the plugin embeds large JavaScript and CSS
-templates inside Python strings, and a splice that lands in the wrong scope still
-produces valid Python *and* valid JavaScript. It fails only at runtime, in a
-browser. The anchors are what turn that into a build failure.
-
-The same file also carries the doubled-vs-single brace hazard: `INTERACTIVE_CSS`
-is a plain string needing single braces, while the theme palette blocks live
-inside an f-string needing doubled ones. Brace counting that merely balances will
-not catch a mistake here -- check the CSS as actually delivered to a browser.
-
-## Test
+The artifact is generated from `build/base.py` and is never hand-edited; the test
+suites run without a SearXNG instance. Build commands, the container test drivers,
+and the list of harness traps that each produced a false green once live in
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ```bash
-npm install          # jsdom, puppeteer, markdown-it, marked
-npm run test         # 16 deterministic suites, no instance required
-npm run test:py      # host unit tests (cache layer, reasoning-flag request body)
+node tools/build.mjs --verify   # the artifact matches a rebuild
+npm install && npm run test     # 17 deterministic suites
 ```
-
-The suites need no SearXNG running: each builds a page from the plugin's own
-embedded assets or starts its own localhost server. `markdown-it` and `marked`
-are **oracles only** -- they exist to check our renderer against a reference
-implementation, and nothing imports them at runtime.
-
-Two further suites import the plugin as a module, so they run inside the
-container where `searx`, `flask` and `flask_babel` exist:
-
-```bash
-docker cp tests/python/unit.py      searxng:/tmp/unit.py
-docker cp tests/python/looptest.py  searxng:/tmp/looptest.py
-docker cp tests/python/thinktest.py searxng:/tmp/thinktest.py
-docker cp super_ai_overview.py             searxng:/tmp/candidate.py
-for t in unit looptest thinktest; do
-  docker exec -u searxng -e PYTHONPATH=/usr/local/searxng searxng \
-    /usr/local/searxng/.venv/bin/python3 /tmp/$t.py /tmp/candidate.py
-done
-```
-
-`looptest.py` drives the search tool loop against a scripted upstream -- no
-network, no model -- covering two calls in one round, arguments fragmented
-mid-word, a failed search, an unknown tool name, and a repeated query. It exists
-because the loop once accumulated tool-call deltas into one dict while exporting
-a different one: the answer came back as zero bytes and litellm, Flask and the
-browser all reported success. Asserting on the wire is the only way that class of
-bug fails loudly.
-
-`thinktest.py` drives the thinking toggle through the real routes with a
-scripted upstream: the cache scrubber is checked against the markers the generator
-actually yields (recovered from the syntax tree, never hand-copied), the shared store
-is shown to refuse thinking answers on both doors, and a thinking-on visitor is shown
-not to be handed a row cached while thinking was off. It exists because the emitter
-and the scrubber once used two different marker vocabularies: the scrub matched
-nothing, chain-of-thought was stored verbatim and replayed as answer prose, and
-nothing rendered wrongly enough for any earlier layer to notice.
-
-Suites read the committed `super_ai_overview.py` by default, so a green run is a green
-run about what ships. `SXA_PLUGIN=/path/to/candidate.py` points them at a build
-you have not promoted yet.
-
-Worth reading before you write a new test, because each of these produced a
-false green once:
-
-- Assert against the delivered bytes, not the fragment you spliced. Doubled braces
-  in a single-brace string delivered CSS the parser dropped, while every
-  element-level assertion still passed.
-- Escape injected JSON the way the plugin's `safe_json` does (`<`, `>`, `&` to
-  unicode escapes). A harness using raw `JSON.stringify` renders a page the server
-  cannot produce, which turns every XSS assertion into a test of the harness.
-- A clamped `-webkit-box` computes to `display: flow-root` in Chrome, not
-  `-webkit-box`. Assert `-webkit-line-clamp === '2'` plus rendered height.
-- `page.evaluate` must return primitives; a returned Element is serialised and its
-  `.style` does not survive the trip, so reading it silently yields `undefined`.
-- Do not sample a stream by "some text appeared". Wait for the blinking cursor to
-  disappear and the text length to hold across three samples, or you grade a
-  half-written answer and conclude a working build renders nothing.
-- Gate assertions on their precondition. An answer that cited nothing yields zero
-  badges, so the badge suite must skip rather than pass on an empty set.
-- When testing through a route, assert which module owns it. Importing
-  `searx.webapp` registers the *deployed* plugin, so a probe that posts to
-  `/super-ai-overview/stream` after that import measures the installed file no matter which path
-  it loaded -- a whole round of A/B results said "no change" because of this.
-  Register the module under test yourself and assert `view.__module__`.
-- Script the fake transport by request shape, not by call count. The capability
-  probe and the stream share one connection; counting requests let the probe
-  consume the first round's scripted reply, which looked exactly like a tool loop
-  that refused to iterate.
 
 ## Limitations
 
-- The answer is grounded only on results the reader's search returned. The plugin
-  does not currently let the model search for itself.
 - Cached rows hold answer **text only**. Citation URLs are resolved from the live
   page each time, deliberately: persisting caller-supplied URLs would let anyone
-  with a valid token poison what `[3]` links to for every later reader.
+  with a valid token poison what `[3]` links to for every later reader. The
+  consequence is that a replayed answer can cite indices the page no longer has,
+  and those render as placeholder pills rather than links.
 - `/super-ai-overview/stream` and `/super-ai-overview/auxiliary-search` require an HMAC token minted from
-  `server.secret_key`. A leave `server.secret_key` at the default
+  `server.secret_key`. Leave `server.secret_key` at the default
   `ultrasecretkey` and the plugin logs a warning -- tokens are then forgeable.
 - Engine availability is a real dependency. Rate-limited engines return pages with
-  no organic results, which the card handles by degrading to plain prose with
-  literal `[n]` markers -- correct, but visibly different from a normal page.
+  no organic results, so the model has nothing to cite. Those markers are no
+  longer printed as raw `[1][2]` text: each becomes a muted placeholder pill
+  reading `(unknown)` whose hover menu says the search returned no source, and
+  names the engine failure when SearXNG recorded one (`wikipedia: HTTP 429`). The
+  claim keeps its affordance; the markup noise is gone.
+- Two citation shapes stay unmerged on purpose, because merging them would risk
+  deleting characters the reader can see: markers separated by an emphasis
+  delimiter (`**[1]** **[2]**`), and markers separated by a semicolon or by any
+  prose. Neither appeared in a corpus of 46 real answers; the comma form that
+  did (`[5], [22]`) is merged.
