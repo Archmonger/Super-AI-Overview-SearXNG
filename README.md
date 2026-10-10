@@ -182,6 +182,8 @@ npm install && npm run test     # 17 deterministic suites
   10% [2]`), and markers separated by a semicolon, an em dash, or parentheses.
   Everything a reader cannot see is chrome and does merge -- whitespace, a lone
   comma (`[5], [22]`), and emphasis wrappers holding nothing but a badge
-  (`**[1]** **[2]**`). Those three were the whole of the observed problem: across
-  59 live answers the comma was the only separator that occurred, and the bold
-  pair is what `(github.com) (taskade.com)` actually was.
+  (`**[1]** **[2]**`). Across 59 real answers the comma was the only separator
+  that occurred at all, and it accounted for every back-to-back pair the old
+  build produced. A bold pair renders as `(a.com) (b.com)` because the badge is
+  itself pill-shaped, so that is the likely source of the doubled-parenthesis
+  shape; it does not appear in the corpus, so it is inferred rather than seen.
