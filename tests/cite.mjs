@@ -341,6 +341,160 @@ console.log('\n=== HOVER MENU ===');
     } finally { await t.close(); }
 }
 
+/* ------------------------------------------------- scrolling the menu itself
+
+   A menu with many sources is taller than its max-height, so it gets its own
+   scrollbar -- and scrolling it used to close it. The dismiss listener is bound
+   on window in the capture phase, which is the only way to learn that a NESTED
+   scroller moved (element scroll events do not bubble), and that same binding
+   makes the menu's own scroll look like the page moved under it.
+
+   Each assertion therefore checks the scroll really happened before judging
+   whether the menu survived: asserting "still open" on a menu that never
+   scrolled proves nothing, and asserting "scrolled" after a previous block
+   already scrolled it proves nothing either. Scrollbar dragging is deliberately
+   NOT covered: a positive control showed a CDP mouse drag cannot move a native
+   scrollbar in headless Chrome at all (it leaves a plain overflow div at
+   scrollTop 0), so such a test could only ever pass vacuously. Wheel and
+   keyboard are the paths a reader actually uses, and both dispatch real scroll
+   events. */
+const MANY = { urls: [], sources: [] };
+for (let i = 1; i <= 7; i++) {
+    const u = `https://source-${i}.example.com/article/${i}`;
+    MANY.urls.push(u);
+    MANY.sources.push({
+        u, t: `Source ${i}: a title long enough to wrap realistically`,
+        s: `Snippet ${i}. Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore. `,
+        f: `/favicon_proxy?authority=source-${i}.example.com&h=h${i}`,
+    });
+}
+{
+    const t = await withCard('Seven sources [1, 2, 3, 4, 5, 6, 7].', 'light', { card: MANY });
+    try {
+        await waitDone(t.page);
+        const state = () => t.page.evaluate(() => {
+            const el = document.querySelector('body > .sxng-cite-menu');
+            if (!el) return { present: false };
+            const rows = [...el.querySelectorAll('.sxng-cite-item, .sxng-cite-item-unknown')];
+            const last = rows[rows.length - 1];
+            const mr = el.getBoundingClientRect();
+            const rr = last ? last.getBoundingClientRect() : null;
+            return {
+                open: el.classList.contains('sxng-cite-menu-open'),
+                scrollTop: Math.round(el.scrollTop),
+                /* Overflow available to the reader, measured not assumed: without
+                   this a short menu would make every scroll assertion below pass
+                   while being unscrollable. */
+                scrollable: el.scrollHeight - el.clientHeight,
+                rows: rows.length,
+                lastVisible: rr ? (rr.top < mr.bottom - 1 && rr.bottom > mr.top + 1) : null,
+            };
+        });
+        /* Re-zero between paths: inheriting a scrollTop from the previous path
+           would make "it scrolled" true whatever the path under test did. */
+        const rezero = () => t.page.evaluate(() => {
+            const el = document.querySelector('.sxng-cite-menu');
+            if (el) el.scrollTop = 0;
+        });
+        /* Park the pointer away before every hover: pointerover only fires when
+           the pointer actually travels onto the badge, so hovering a badge that
+           has not moved dispatches nothing and the menu silently never opens. */
+        const park = async () => {
+            await t.page.mouse.move(5, 5);
+            await new Promise(r => setTimeout(r, 250));
+        };
+        const open7 = async () => {
+            await park();
+            await t.page.hover('.sxng-cite-btn');
+            await new Promise(r => setTimeout(r, 350));
+            await rezero();
+            const st = await state();
+            check('the 7-source menu opens', st.open === true, JSON.stringify(st));
+            check('it lists all 7 sources', st.rows === 7, JSON.stringify(st));
+            check('it overflows, so the scroll region is real', st.scrollable > 20, JSON.stringify(st));
+            check('the last source starts out of view', st.lastVisible === false, JSON.stringify(st));
+            return st;
+        };
+
+        /* --- wheel, the common path --- */
+        await open7();
+        const mid = await t.page.evaluate(() => {
+            const r = document.querySelector('.sxng-cite-menu').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        });
+        await t.page.mouse.move(mid.x, mid.y);
+        await new Promise(r => setTimeout(r, 120));
+        await t.page.mouse.wheel({ deltaY: 45 });
+        await new Promise(r => setTimeout(r, 400));
+        let st = await state();
+        check('the wheel really scrolled the menu', st.scrollTop > 0, 'scrollTop=' + st.scrollTop);
+        check('scrolling the menu keeps it open', st.open === true, JSON.stringify(st));
+
+        /* --- keyboard, which reaches the menu through the rows --- */
+        await rezero();
+        const focused = await t.page.evaluate(() => {
+            const el = document.querySelector('.sxng-cite-menu');
+            el.setAttribute('tabindex', '-1');
+            el.focus();
+            return document.activeElement === el;
+        });
+        check('the menu can take focus', focused === true, String(focused));
+        await t.page.keyboard.press('PageDown');
+        await new Promise(r => setTimeout(r, 400));
+        st = await state();
+        check('PageDown really scrolled the menu', st.scrollTop > 0, 'scrollTop=' + st.scrollTop);
+        check('keyboard scrolling keeps it open', st.open === true, JSON.stringify(st));
+        check('the last source becomes reachable', st.lastVisible === true, JSON.stringify(st));
+    } finally { await t.close(); }
+}
+{
+    /* The other half of the rule: the exemption is for the menu alone. Closing
+       on scroll exists because the badge moves and the fixed overlay does not,
+       so any OTHER scroller that moves must still dismiss it -- otherwise the
+       fix would just be "never close", and the menu would sit detached from its
+       pill in the middle of the page. */
+    const t = await withCard('Scroll away [1, 2].', 'light', { card: MANY });
+    try {
+        await waitDone(t.page);
+        await t.page.evaluate(() => {
+            const d = document.createElement('div');
+            d.style.height = '2400px';
+            d.id = 'sxng-tall-page';
+            document.body.appendChild(d);
+            const w = document.createElement('div');
+            w.id = 'sxng-other-scroller';
+            w.style.cssText = 'height:120px;overflow-y:scroll;width:200px';
+            w.innerHTML = '<div style="height:900px">tall</div>';
+            document.body.appendChild(w);
+        });
+        const isOpen = () => t.page.evaluate(() => {
+            const el = document.querySelector('body > .sxng-cite-menu');
+            return !!el && el.classList.contains('sxng-cite-menu-open');
+        });
+        /* Same reason as open7 above: the pointer must travel for pointerover. */
+        const park = async () => {
+            await t.page.mouse.move(5, 5);
+            await new Promise(r => setTimeout(r, 250));
+        };
+        await park();
+        await t.page.hover('.sxng-cite-btn');
+        await new Promise(r => setTimeout(r, 350));
+        check('opened before the page scroll', await isOpen());
+        await t.page.evaluate(() => window.scrollBy(0, 120));
+        await new Promise(r => setTimeout(r, 300));
+        check('scrolling the PAGE still closes the menu', !(await isOpen()));
+
+        await t.page.evaluate(() => window.scrollTo(0, 0));
+        await park();
+        await t.page.hover('.sxng-cite-btn');
+        await new Promise(r => setTimeout(r, 350));
+        check('opened before the unrelated scroll', await isOpen());
+        await t.page.evaluate(() => { document.getElementById('sxng-other-scroller').scrollTop = 200; });
+        await new Promise(r => setTimeout(r, 300));
+        check('an UNRELATED nested scroller still closes the menu', !(await isOpen()));
+    } finally { await t.close(); }
+}
+
 /* ----------------------------------------------- overlay vs clipping box */
 console.log('\n=== NOT CLIPPED BY THE COLLAPSED BOX ===');
 {

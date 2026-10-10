@@ -1758,6 +1758,18 @@ CITATION_HELPER_JS = r'''
                             citeHideNow();
                         }
 
+                        function citeOnScroll(evt) {
+                            /* Registered in the capture phase, so this also fires when the
+                               menu scrolls itself: element scroll events do not bubble, and
+                               capture on window is the only way to learn that a nested
+                               scroller moved. Closing is correct for every scroller except
+                               one -- the menu cannot move away from its anchor, it is the
+                               anchor's neighbour -- and a reader who drags it to reach the
+                               seventh source was just told the answer was too long to read. */
+                            if (citeOverlay && evt.target && citeOverlay.contains(evt.target)) return;
+                            citeHideNow();
+                        }
+
                         let citeDismissBound = false;
 
                         function citeBindDismiss() {
@@ -1770,8 +1782,9 @@ CITATION_HELPER_JS = r'''
                             document.addEventListener('pointerdown', citeOnDismiss, true);
                             /* Scroll and resize move the badge but not the fixed overlay, so
                                the menu would drift away from its anchor; closing is cheaper
-                               and less surprising than repositioning under the pointer. */
-                            window.addEventListener('scroll', citeHideNow, true);
+                               and less surprising than repositioning under the pointer. The
+                               scroll handler is not citeHideNow itself -- see citeOnScroll. */
+                            window.addEventListener('scroll', citeOnScroll, true);
                             window.addEventListener('resize', citeHideNow, true);
                         }
 
