@@ -162,6 +162,31 @@ if (count(/^\s*pillEnd\(/gm) !== 2) bad.push('pillEnd call sites ' + count(/^\s*
 if (!/function pillEnd\(item, finalLabel\)/.test(S)) bad.push('pillEnd definition missing');
 if (count(/^\s*pillFinish\(\);/gm) !== 2) bad.push('pillFinish call sites ' + count(/^\s*pillFinish\(\);/gm) + 'x, expected 2 (end of stream + finally)');
 if (count(/^\s*pillCollapse\(\);/gm) !== 2) bad.push('pillCollapse call sites ' + count(/^\s*pillCollapse\(\);/gm) + 'x, expected 2 (committed line + preview)');
+
+/* The reader owns the open state once they click it. pillCollapse runs from BOTH
+   renderers -- i.e. once per line of prose -- so an unguarded collapse is invisible
+   in a finished-answer test and unforgivable in a live one: it re-collapses under a
+   reader who just expanded the rail. Every write of `open` must therefore be
+   reachable only while tl.auto still holds. Three writers exist: pillBegin opens,
+   pillCollapse and pillFinish close. */
+if (count(/tl\.auto = false/g) !== 1) {
+    bad.push('tl.auto cleared ' + count(/tl\.auto = false/g) + 'x, expected exactly once (the summary click handler)');
+}
+if (!/sum\.addEventListener\('click', function \(\) \{ tl\.auto = false; \}\);/.test(S)) {
+    bad.push('the summary no longer hands the open state to the reader on click');
+}
+if (count(/if \(tl\.auto\)/g) !== 2) {
+    bad.push('guarded `open` writes ' + count(/if \(tl\.auto\)/g) + 'x, expected 2 (pillBegin open + pillFinish close)');
+}
+if (!/function pillCollapse\(\) \{\n\s*if \(!tl\.auto\) return;/.test(S)) {
+    bad.push('pillCollapse does not return early once the reader has taken over');
+}
+/* Guarded writers (2) + the pillCollapse early return (1) must account for every
+   write of `open`. A fourth writer added elsewhere would slip past the count above. */
+{
+    const writers = count(/setAttribute\('open'/g) + count(/removeAttribute\('open'\)/g);
+    if (writers !== 3) bad.push('open is written ' + writers + 'x, expected 3 (open + two closes)');
+}
 /* The per-card closer is gone; only the prose explaining its removal may name it. */
 if (/endReasoning\s*\(/.test(S) || /function endReasoning/.test(S)) {
     bad.push('endReasoning is still called or defined after the pill took over');

@@ -2,5 +2,8 @@
             /* The response's single action pill: `el`/`body` are the card and its rail
                (both created with the first rung, by pillEnsure), `count` drives the
                header title, and the two stamps bound the total that title reports.
+               `auto` is whether the pill still drives its own open state; the first
+               click on the header hands that to the reader for good, because a control
+               that re-closes under a reader who just opened it is not a control.
                The header comment above the pill functions describes the model. */
-            const tl = { el: null, body: null, count: 0, firstStart: 0, lastEnd: 0, done: false };
+            const tl = { el: null, body: null, count: 0, firstStart: 0, lastEnd: 0, done: false, auto: true };

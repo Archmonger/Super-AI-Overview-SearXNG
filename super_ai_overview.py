@@ -1470,7 +1470,11 @@ INTERACTIVE_CSS = '''
                            ------------------------------------------------------------------ */
                         .sxng-tl-body {
                             display: flex; flex-direction: column;
-                            padding: 0.1rem 0.7rem 0.62rem;
+                            /* Symmetric vertically: the first rung now sits as far below
+                               the header as the last sits above the card's bottom edge.
+                               The rail is a list, and a list whose first row is tucked
+                               under the header reads as clipped rather than compact. */
+                            padding: 0.62rem 0.7rem;
                             animation: sxng-fade-in 0.25s ease-out;
                         }
                         .sxng-tl-item {
@@ -4182,8 +4186,11 @@ FRONTEND_JS_TEMPLATE = r"""
             /* The response's single action pill: `el`/`body` are the card and its rail
                (both created with the first rung, by pillEnsure), `count` drives the
                header title, and the two stamps bound the total that title reports.
+               `auto` is whether the pill still drives its own open state; the first
+               click on the header hands that to the reader for good, because a control
+               that re-closes under a reader who just opened it is not a control.
                The header comment above the pill functions describes the model. */
-            const tl = { el: null, body: null, count: 0, firstStart: 0, lastEnd: 0, done: false };
+            const tl = { el: null, body: null, count: 0, firstStart: 0, lastEnd: 0, done: false, auto: true };
 
             /* ---- one action pill per response ------------------------------
                Every action the model takes -- a reasoning block, a self-directed
@@ -4196,7 +4203,10 @@ FRONTEND_JS_TEMPLATE = r"""
 
                The timeline is open while an action runs and collapses as soon as
                answer prose appears (pillCollapse) -- those two states are the whole
-               interaction model, and no user state is fought over.
+               interaction model until the reader clicks the header, at which point
+               tl.auto goes false and the widget stops touching `open` for the rest of
+               the response. No user state is fought over, because none is kept: the
+               click is a handover, not an override that expires.
 
                Creation is coupled to the first rung (pillEnsure is called only from
                pillBegin), which is what guarantees a response with no actions draws
@@ -4240,6 +4250,16 @@ FRONTEND_JS_TEMPLATE = r"""
                 const details = document.createElement('details');
                 details.className = 'sxng-reasoning sxng-reasoning-live';
                 const sum = document.createElement('summary');
+                /* The reader takes the open state over for good on their first click.
+                   Click on the summary -- not the toggle event -- because toggle fires
+                   for our own programmatic writes and for keyboard activation of any
+                   details, and because during the click the browser's default toggle
+                   has not run yet: the handler cannot know which way the reader moved
+                   it, and does not need to. Which way they chose is theirs; all that is
+                   decided here is that the stream stops having an opinion. Anything
+                   less permanent would be undone by the next render -- collapsing under
+                   a reader who just clicked open is the bug this retires. */
+                sum.addEventListener('click', function () { tl.auto = false; });
                 /* The header label and its elapsed time are CSS-generated
                    (content: attr(...)) so "Copy answer" cannot paste either; the dot
                    and chevron are empty elements for the same reason. */
@@ -4334,8 +4354,11 @@ FRONTEND_JS_TEMPLATE = r"""
                 tl.body.appendChild(item);
                 tl.count++;
                 /* An action in progress is worth watching, so the rail opens for it;
-                   the first line of the answer closes it again. */
-                tl.el.setAttribute('open', '');
+                   the first line of the answer closes it again. Once the reader has
+                   clicked the header, neither half of that policy applies any more --
+                   re-opening here would hijack a reader who had just closed it to get
+                   the answer out of the way. */
+                if (tl.auto) tl.el.setAttribute('open', '');
                 pillTitle(label, true);
                 return item;
             }
@@ -4359,8 +4382,11 @@ FRONTEND_JS_TEMPLATE = r"""
             /* Collapse the rail once the answer is on screen: the actions are context,
                the answer is the point, and leaving the rail open pushed the prose below
                the fold on exactly the long answers that needed it most. Cheap enough to
-               call from every render path. */
+               call from every render path -- which is precisely why the reader's own
+               click has to win: this runs on every line of prose, so anything less
+               permanent than `tl.auto` re-collapses under a reader who just expanded it. */
             function pillCollapse() {
+                if (!tl.auto) return;
                 if (tl.el && tl.el.hasAttribute('open')) tl.el.removeAttribute('open');
             }
 
@@ -4392,7 +4418,10 @@ FRONTEND_JS_TEMPLATE = r"""
                 }
                 const secs = ((tl.lastEnd || Date.now()) - tl.firstStart) / 1000;
                 tl.el.classList.remove('sxng-reasoning-live');
-                tl.el.removeAttribute('open');
+                /* End of stream is not the reader changing their mind: a rail they
+                   opened mid-answer stays open through the terminal, or the takeover
+                   would only last until the last token landed. */
+                if (tl.auto) tl.el.removeAttribute('open');
                 const sum = tl.el.querySelector('summary');
                 if (!sum) return;
                 if (tl.count === 1) {

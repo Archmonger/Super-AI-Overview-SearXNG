@@ -23,7 +23,11 @@
                            ------------------------------------------------------------------ */
                         .sxng-tl-body {
                             display: flex; flex-direction: column;
-                            padding: 0.1rem 0.7rem 0.62rem;
+                            /* Symmetric vertically: the first rung now sits as far below
+                               the header as the last sits above the card's bottom edge.
+                               The rail is a list, and a list whose first row is tucked
+                               under the header reads as clipped rather than compact. */
+                            padding: 0.62rem 0.7rem;
                             animation: sxng-fade-in 0.25s ease-out;
                         }
                         .sxng-tl-item {

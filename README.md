@@ -121,6 +121,13 @@ adopted hosts for a search. An action a stream abandoned mid-flight closes as
 `Search interrupted` rather than inheriting `Thoughts`, which would report a
 reasoning block that never ran and hide a search that never returned.
 
+That open/close behaviour is the widget's opinion, and it retires the moment you
+click the header. Clicking mid-answer -- to watch a search you are waiting on, or to
+shut a rail the answer has already made irrelevant -- is honoured both ways and for
+good: the rail stays as you left it through the rest of the stream and through its
+end. Before this, the collapse ran once per line of prose, so expanding the pill
+while the model typed had it snap shut again on the next token.
+
 Like the code card's language label, the header's title and elapsed time are CSS
 generated content, and the whole pill is skipped by the copy walker, so none of it
 can be pasted with the answer.

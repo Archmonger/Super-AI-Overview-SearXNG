@@ -112,9 +112,33 @@ console.log('\n--- source: the rail terminates, and every token is themed ---');
 /* ---------- the page: a stub stream we can stall, and a title recorder ---------- */
 const PAUSE = '@@PAUSE@@';
 const PAUSE_MS = 1200;
+/* Like PAUSE, but the stream stops until the test fetches /release. A wall-clock
+   pause is a race wearing a mask: the reader's click has to land inside the pause,
+   and a test that only wins on a fast machine is a test that fails in CI. HOLD makes
+   "mid-stream" a state the server guarantees rather than a window the test hopes to
+   hit -- the response is neither written nor ended while held, so the terminal
+   cursor is provably still there. */
+const HOLD = '@@HOLD@@';
 
 function serve({ chunks, theme = 'theme-dark', delay = 8 }) {
-    return http.createServer((req, res) => {
+    /* One resolver per HOLD. /hold asks whether the stub is parked (without
+       consuming the park), /release hands the next one its continuation -- splitting
+       the two is what lets a test wait for a park and then release it deliberately,
+       rather than guessing that a pause has started. */
+    const waiting = [];
+    const srv = http.createServer((req, res) => {
+        if (req.url.startsWith('/hold')) {
+            res.writeHead(waiting.length ? 204 : 409);
+            res.end();
+            return;
+        }
+        if (req.url.startsWith('/release')) {
+            const next = waiting.shift();
+            res.writeHead(next ? 204 : 409);
+            res.end();
+            if (next) next();
+            return;
+        }
         if (req.method === 'POST' && req.url.startsWith('/super-ai-overview/stream')) {
             req.resume();
             req.on('end', () => {
@@ -127,6 +151,7 @@ function serve({ chunks, theme = 'theme-dark', delay = 8 }) {
                     if (i >= chunks.length) { res.end(); return; }
                     const piece = chunks[i++];
                     if (piece === PAUSE) { setTimeout(tick, PAUSE_MS); return; }
+                    if (piece === HOLD) { waiting.push(() => setTimeout(tick, delay)); return; }
                     res.write(piece);
                     setTimeout(tick, delay);
                 };
@@ -144,6 +169,7 @@ function serve({ chunks, theme = 'theme-dark', delay = 8 }) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(wrap(cardHtml({ context: 'ctx' }), theme));
     });
+    return srv;
 }
 
 /* Record every title the widget WRITES, in order, from before its own scripts
@@ -190,8 +216,35 @@ async function load(chunks, opts = {}) {
     });
     await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}`,
         { waitUntil: 'domcontentloaded' });
+    /* Two halves of one handshake. parked() waits until the stub is genuinely stopped
+       at a HOLD (rather than assuming a delay was long enough), and release() hands it
+       its continuation. Both return false instead of hanging if the park never
+       arrives, so a mistake in the chunk script fails an assertion rather than timing
+       out the suite. Declared as locals, not object methods, because drain composes
+       them and an object literal cannot see its own siblings. */
+    const parked = async (tries = 400) => {
+        for (let i = 0; i < tries; i++) {
+            const s = await fetch(`http://127.0.0.1:${srv.address().port}/hold`)
+                .then(r => r.status, () => 0);
+            if (s === 204) return true;
+            await new Promise(r => setTimeout(r, 25));
+        }
+        return false;
+    };
+    const release = async () => (await fetch(`http://127.0.0.1:${srv.address().port}/release`)
+        .then(r => r.status, () => 0)) === 204;
+    /* Let the script run to its end: release every remaining HOLD. A short park wait
+       per lap, because after a release the stub needs a moment to reach the next HOLD
+       -- the long default would hang for its whole timeout once the stream ended. */
+    const drain = async () => {
+        for (let i = 0; i < 32; i++) {
+            if (!(await parked(20))) return true;
+            if (!(await release())) return true;
+        }
+        return false;
+    };
     return {
-        page, errors,
+        page, errors, parked, release, drain,
         close: async () => { await browser.close(); srv.close(); },
     };
 }
@@ -486,6 +539,161 @@ console.log('\n=== A READER OPENS THE RAIL AFTER THE ANSWER AND IT STAYS OPEN ==
     await close();
 }
 
+/* ---------- 4d. a reader who clicks DURING the answer keeps what they clicked ----------
+   The bug this locks: pillCollapse() is called from both renderers, i.e. once per
+   line of prose, so a reader who expands the rail mid-answer had it re-collapsed by
+   the very next token. Section 4c only proves the after-the-stream half -- with
+   nothing left streaming, an unguarded collapse has no caller left to misbehave, so
+   4c passes on the buggy build. Both halves need the same trick 4b needed: sample
+   while the cursor is still in the DOM.
+
+   Both directions matter, because tl.auto retires the whole auto policy rather than
+   one direction of it. A reader who closes the rail to get the answer out of the way
+   must not have it reopened by the next action -- that is the same hijack wearing the
+   other direction's clothes, and it is the only thing keeping pillBegin's guard from
+   being dead code. */
+console.log('\n=== A READER WHO CLICKS MID-STREAM OWNS THE OPEN STATE FROM THEN ON ===');
+/* Each case holds the stub BEFORE the click (so the click lands mid-stream, which a
+   wall-clock pause cannot promise) and AGAIN after the chunk the gate waits for.
+   Without that second hold the remaining chunks land inside ~36ms of the gate
+   firing, and the sample reads a finished stream -- a failure that looks like the
+   widget misbehaving but is the stub outrunning the test. The gate names what must
+   render after the click for the sample to mean anything: prose growth in the
+   expanded case (appendMdLine's collapse hook is what is under test), and a NEW
+   action starting in the closed case (pillBegin's guard). */
+for (const [label, chunks, expectOpen, probe, gate] of [
+    /* Click must EXPAND, so the pre-click state has to be closed: the collapse is
+       driven by line 1 rendering, and the HOLD does not guarantee that render has
+       reached the DOM yet. Waiting for it below is not belt-and-braces -- without it a
+       click can land on a still-open pill, close it, and have the test count the
+       reader's own click as the widget's hijack. That was the flake here: same code,
+       two different pre-click states depending on how fast the page drained. */
+    ['expanded mid-stream stays open',
+        [THINK_OPEN + ' a thought ' + THINK_CLOSE, 'First line of the answer.\n',
+            HOLD, 'Second line of the answer.\n', HOLD, 'Done.'],
+        true, 'open',
+        /* Wait for the SECOND LINE specifically, not for innerText to grow: the pill's
+           own title and per-rung duration are CSS-generated content and Chrome counts
+           them in innerText, so a length gate can be satisfied by the rung's duration
+           stamp landing before any prose has rendered -- and then samples a mid-stream
+           that appendMdLine has not run through yet, which is exactly the moment the
+           collapse hook was supposed to have fired. Measured that way, removing the
+           guard failed only the end-of-stream assertions and left this one green. */
+        () => document.getElementById('sxng-stream-data').innerText
+            .includes('Second line of the answer')],
+    /* Click must COLLAPSE, so the pre-click state has to be open, which a live rung
+       guarantees: no prose has been committed yet at this HOLD. */
+    ['closed mid-action stays closed',
+        [THINK_OPEN + ' a long living thought ', HOLD,
+            span('a later search', { s: [SRC_('https://a.example/1', 'A', 'x')], n: 2 }) + ' tail.',
+            HOLD, THINK_CLOSE + ' Done.'],
+        false, 'closed',
+        /* Likewise: wait for the search rung's own label, which only exists once that
+           research span has been parsed. */
+        () => {
+            const r = document.querySelector('.sxng-tl-item[data-tl-kind="search"] .sxng-tl-label');
+            return !!r && /Researched/.test(r.textContent || '');
+        }],
+]) {
+    const { page, errors, parked, release, drain, close } = await load(chunks, { delay: 12 });
+    /* Park at the first HOLD before looking at anything, so the stream cannot run on
+       while the test is deciding what to assert about the pre-click state. */
+    ok(await parked(), 'the stub was parked mid-stream before anything was observed');
+    /* The precondition the click acts ON, waited for rather than assumed: the expanded
+       case needs a closed pill (so the click expands), the closed case needs a live
+       rung with the rail open (so the click collapses). Hard-coding the expectation
+       instead was the flake here -- on a fast page the collapse from line 1 had not
+       rendered at the first HOLD, the click closed a still-open pill, and the tripwire
+       then counted the reader's own click as a hijack. */
+    const precondition = label.startsWith('expanded')
+        ? () => {
+            const p = document.querySelector('details.sxng-reasoning');
+            return !!p && !p.hasAttribute('open');
+        }
+        : () => {
+            const p = document.querySelector('details.sxng-reasoning');
+            return !!p && p.hasAttribute('open') && !!p.querySelector('.sxng-tl-item-live');
+        };
+    const ready = await page.waitForFunction(precondition, { timeout: 15000, polling: 25 })
+        .then(() => true, () => false);
+    ok(ready, 'the pill was in the expected state before the click (' + label + ')');
+    /* Tripwire installed BEFORE the click and armed with the state the click will
+       produce -- read off expectOpen, not hard-coded per case. It keeps counting in
+       the page across the whole window without a round trip per frame, and reads each
+       record's oldValue rather than the current attribute: a microtask-batched
+       observer sees only the survivor, so a hijack that closed the rail and re-opened
+       it between two samples would otherwise vanish. oldValue says which way each
+       individual mutation went. Arming BEFORE the click is deliberate and safe: the
+       reader's own click moves `open` in the direction that is not counted (an
+       expected-open pill counts removals, an expected-closed one counts additions),
+       so the click cannot be mistaken for a hijack, while a widget mutation landing
+       between arming and the click -- the stub is parked, so there should be none --
+       is caught rather than skipped. */
+    await page.evaluate((willBeOpen) => {
+        const p = document.querySelector('details.sxng-reasoning');
+        window.__strikes = 0;
+        window.__reopens = 0;
+        window.__armed = null;
+        window.__want = willBeOpen;
+        new MutationObserver((recs) => {
+            if (window.__armed === null) return;
+            for (const r of recs) {
+                if (window.__want === true && r.oldValue !== null) window.__strikes++;
+                if (window.__want === false && r.oldValue === null) window.__reopens++;
+            }
+        }).observe(p, { attributes: true, attributeOldValue: true, attributeFilter: ['open'] });
+    }, expectOpen);
+    /* Arm the tripwire, click, then let the render the gate waits for arrive. */
+    await page.evaluate(() => { window.__armed = true; });
+    await page.click('details.sxng-reasoning summary');
+    ok(await release(), 'the stub released the chunk the gate waits for');
+    const grew = await page.waitForFunction(gate, { timeout: 15000, polling: 50 })
+        .then(() => true, () => false);
+    ok(grew, 'the post-click render really happened (' + label + ')');
+    const mid = await page.evaluate(() => {
+        const p = document.querySelector('details.sxng-reasoning');
+        const d = document.getElementById('sxng-stream-data');
+        return {
+            open: p.hasAttribute('open'),
+            streaming: !!d.querySelector('.sxng-cursor'),
+            strikes: window.__strikes,
+            reopens: window.__reopens,
+        };
+    });
+    ok(mid.streaming === true, 'sampled while the stream was still running (' + label + ')',
+        JSON.stringify(mid));
+    ok(mid.open === expectOpen,
+        'the reader\'s ' + probe + ' survived a render mid-stream (' + label + ')',
+        JSON.stringify(mid));
+    ok(mid.strikes === 0 && mid.reopens === 0,
+        'nothing touched `open` after the reader took over (' + label + ')',
+        JSON.stringify(mid));
+    ok(await drain(), 'the stub drained without leaving a hold parked (' + label + ')');
+    ok(await settled(page), 'stream reached a terminal (' + label + ')');
+    const end = await page.evaluate(() => {
+        const p = document.querySelector('details.sxng-reasoning');
+        return {
+            open: p.hasAttribute('open'),
+            strikes: window.__strikes,
+            reopens: window.__reopens,
+            /* The title still has to be written: handing over the open state must not
+               cost the pill its aggregate summary. */
+            title: p.querySelector('summary').getAttribute('data-live-label'),
+            live: p.classList.contains('sxng-reasoning-live'),
+        };
+    });
+    ok(end.open === expectOpen,
+        'the terminal did not overrule the reader either (' + label + ')', JSON.stringify(end));
+    ok(end.strikes === 0 && end.reopens === 0,
+        'nothing touched `open` at any point after the click (' + label + ')',
+        JSON.stringify(end));
+    ok(/actions completed|Thoughts/.test(String(end.title)),
+        'the pill still titles itself normally (' + label + ')', String(end.title));
+    ok(end.live === false, 'the sheen still stops at the end of the actions (' + label + ')');
+    ok(errors.length === 0, 'no page errors (' + label + ')', errors.slice(0, 2).join('|'));
+    await close();
+}
+
 /* ---------- 5. layout: one node per rung, rail terminates ---------- */
 console.log('\n=== MEASURED LAYOUT ===');
 {
@@ -519,8 +727,29 @@ console.log('\n=== MEASURED LAYOUT ===');
         /* Is the pill above the answer prose, in reading order? */
         const firstText = Array.from(document.getElementById('sxng-stream-data').childNodes)
             .find(n => (n.textContent || '').trim().length > 12);
+        /* The rail's vertical insets. Asserted from the computed style because that IS
+           the contract the request named -- top padding equal to bottom -- and from the
+           rendered geometry too, since a first node tucked under the header reads as
+           clipped. Measured, not read from the stylesheet text, so a rule overridden
+           by a later selector still fails here. */
+        const pad = (() => {
+            const body = p.querySelector('.sxng-tl-body');
+            const cs = getComputedStyle(body);
+            const items = Array.from(p.querySelectorAll('.sxng-tl-item'));
+            const bb = body.getBoundingClientRect();
+            const first = items[0].getBoundingClientRect();
+            const last = items[items.length - 1].getBoundingClientRect();
+            const sum = p.querySelector('summary').getBoundingClientRect();
+            const node = items[0].querySelector('.sxng-tl-node').getBoundingClientRect();
+            return {
+                top: cs.paddingTop, bottom: cs.paddingBottom,
+                above: first.top - bb.top, below: bb.bottom - last.bottom,
+                headerGap: node.top - sum.bottom,
+            };
+        })();
         return {
             rows,
+            pad,
             pillTop: box.top,
             firstAnswerTop: firstText ? (firstText.nodeType === 1
                 ? firstText.getBoundingClientRect().top
@@ -544,6 +773,19 @@ console.log('\n=== MEASURED LAYOUT ===');
             JSON.stringify([geo.pillTop, geo.firstAnswerTop]));
         ok(geo.rows.every(r => r.fontSize > 8), 'rung labels are legible',
             JSON.stringify(geo.rows.map(r => r.fontSize)));
+        /* The rail's vertical padding is symmetric -- 0.62rem on both ends, so the
+           first rung sits as far below the header as the last sits above the card's
+           bottom edge. Asserted in px because computed style resolves rem, and the
+           rendered gap is what a reader sees: before the fix this measured 1.44px
+           above against 8.92px below. */
+        ok(Math.abs(parseFloat(geo.pad.top) - parseFloat(geo.pad.bottom)) < 0.6,
+            'the rail pads its top as much as its bottom',
+            JSON.stringify([geo.pad.top, geo.pad.bottom]));
+        ok(Math.abs(geo.pad.above - geo.pad.below) < 0.6,
+            'the first and last rung sit equally far from the rail edges',
+            JSON.stringify([geo.pad.above.toFixed(2), geo.pad.below.toFixed(2)]));
+        ok(geo.pad.above > 4,
+            'the first rung is not tucked against the header', geo.pad.above.toFixed(2));
     }
     ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
     await close();
