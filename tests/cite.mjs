@@ -36,7 +36,13 @@ async function withCard(answer, theme = 'light', extra = {}) {
     /* Same shell as every other suite: a copy of the theme variables would let
        a token rename pass here and break in the real page. */
     const html = wrap(card, theme);
+    /* Every request the page makes, so a test can assert an icon was NOT
+       requested. A pill whose source has no host must not fire a proxy lookup
+       per marker, and asserting "no <img> element" alone would not catch code
+       that sets src and lets the request die at the server. */
+    const reqs = [];
     const srv = http.createServer((req, res) => {
+        reqs.push(req.url);
         if (req.url.startsWith('/super-ai-overview/stream')) {
             res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
             const n = extra.every || 17;
@@ -44,10 +50,25 @@ async function withCard(answer, theme = 'light', extra = {}) {
             res.end(); return;
         }
         if (req.url.startsWith('/favicon_proxy')) {
-            /* 1x1 gif, so naturalWidth is a real signal rather than 0-by-absence. */
-            res.writeHead(200, { 'Content-Type': 'image/gif', 'Cache-Control': 'no-store' });
-            res.write(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
-            res.end(); return;
+            /* A 48x48 RED icon, and the size matters as much as the colour.
+
+               Colour: naturalWidth 1 only proves an image decoded. A probe that
+               trusted that reported "the image is present" while a malformed
+               payload rendered transparent and the disc showed the placeholder
+               instead -- so the suite samples the disc and asserts the icon's own
+               colour arrived, which is what caught opacity fading favicons grey.
+
+               Size: the first version served 1x1 and every geometry assertion
+               passed, because an icon with no intrinsic size cannot push the box.
+               Real favicons are 32/48/64, and the in-flow <img> gave the disc a
+               content width of 48, aspect-ratio made it square, and the PILL grew
+               to 50px on a 23px line -- the exact defect the component exists not
+               to have. A fixture smaller than the thing it imitates is not a
+               fixture, it is an alibi. */
+            res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' });
+            res.end('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48">'
+                  + '<rect width="48" height="48" fill="#ff0000"/></svg>');
+            return;
         }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(html);
@@ -61,8 +82,70 @@ async function withCard(answer, theme = 'light', extra = {}) {
     await page.setViewport({ width: 1100, height: extra.height || 900 });
     if (extra.reducedMotion) await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
     await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}`, { waitUntil: 'domcontentloaded' });
-    return { page, errors, close: async () => { await browser.close(); srv.close(); } };
+    return { page, errors, reqs, close: async () => { await browser.close(); srv.close(); } };
 }
+
+/* Read the colour a disc actually paints, by screenshotting its own clip and
+   letting the page decode that PNG on a canvas. No new dependency, and it is
+   the colour a human sees -- which is the only thing that ever caught the
+   opacity bug, since every computed-style reading looked perfectly correct.
+
+   Two traps this is written around:
+
+   * The pill must NOT be hovered while its disc is sampled. :hover re-tints the
+     pill background, and under a semi-transparent placeholder that tint moves
+     the sample enough that "red icon" and "no icon" came back identical.
+   * naturalWidth is not proof an icon painted. A malformed image decodes to
+     nothing at all (or, with hand-written GIF bytes, to a transparent pixel
+     index outside the colour table) while still reporting naturalWidth 1 -- so
+     sampleIcon() checks the served icon's own colour first and refuses to
+     continue if the fixture itself is broken. */
+const sampleDisc = async (page, nth) => {
+    const box = await page.evaluate((k) => {
+        const el = [...document.querySelectorAll('.sxng-cite-icon')][k];
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        return { x: r.x, y: r.y, width: r.width, height: r.height, opacity: cs.opacity };
+    }, nth);
+    if (!box) return null;
+    /* A degenerate box is a FAILURE, not a crash. page.screenshot throws
+       "'width' in 'clip' must be positive" on a zero-size clip, which aborts the
+       whole suite before the groups below it ever run -- so a mutant that
+       collapses the disc (align-self:flex-start leaves aspect-ratio with no
+       height basis) reported as a Node stack trace instead of a FAIL line, and
+       every later group looked green when it had simply never executed. */
+    if (!(box.width > 0 && box.height > 0)) return { centre: null, ...box };
+    const shot = await page.screenshot({ clip: box, type: 'png' });
+    const centre = await page.evaluate(async (b64) => {
+        const img = new Image();
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = 'data:image/png;base64,' + b64; });
+        const c = document.createElement('canvas');
+        c.width = img.width; c.height = img.height;
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0);
+        /* Centre, away from the antialiased circle edge. */
+        const d = ctx.getImageData(Math.floor(img.width / 2), Math.floor(img.height / 2), 1, 1).data;
+        return [d[0], d[1], d[2]];
+    }, shot.toString('base64'));
+    return { centre, ...box };
+};
+
+/* What the fixture serves must BE red, or the assertions below are measuring
+   the placeholder and calling it an icon. */
+const assertIconIsRed = (page) => page.evaluate(async () => {
+    const img = document.querySelector('.sxng-cite-icon img');
+    if (!img) return { ok: false, why: 'no img element' };
+    if (!img.complete || !img.currentSrc) return { ok: false, why: 'not loaded', src: img.getAttribute('src') };
+    const probe = new Image();
+    await new Promise((res, rej) => { probe.onload = res; probe.onerror = rej; probe.src = img.currentSrc; });
+    const c = document.createElement('canvas');
+    c.width = 1; c.height = 1;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(probe, 0, 0, 1, 1);
+    const d = ctx.getImageData(0, 0, 1, 1).data;
+    return { ok: d[0] > 200 && d[1] < 60 && d[2] < 60 && d[3] > 200, painted: [d[0], d[1], d[2], d[3]] };
+});
 
 const waitDone = async (page, ms = 20000) => {
     const t0 = Date.now();
@@ -234,6 +317,495 @@ console.log('\n=== ONE LINE-HEIGHT BUDGET ===');
         });
         check('badge fits within one line-height', m.badge <= m.lineBox + 0.5, JSON.stringify(m));
         check('the paragraph line did not grow past its line-height', m.tallest <= m.lineBox * 1.35, JSON.stringify(m));
+    } finally { await t.close(); }
+}
+
+/* ------------------------------------------------- THE FAVICON DISC
+   The design: the pill's own left cap is the clip. A 999px radius on a pill of
+   height H IS a semicircle of radius H/2, so a disc of the pill's full inner
+   height, flush against the inside of the left border, is CONCENTRIC with that
+   cap -- which is what makes it read as the pill clipping the image into a
+   circle. Every number below is that claim, measured rather than eyeballed.
+
+   Tolerances are 0.1px, not 1px, because these are exact equalities by
+   construction (stretch + a margin that cancels the padding), not approximations
+   a browser might miss by a hair. The padding box is computed from the float
+   border widths, NOT clientHeight: that rounds to an integer (17 where the true
+   value is 16.72), which would let a 0.3px geometry error pass and then fail
+   confusingly on someone else's display scale. */
+console.log('\n=== FAVICON DISC: THE PILL CAP IS THE CLIP ===');
+{
+    const t = await withCard('Paris is the capital of France [1].', 'light');
+    try {
+        await waitDone(t.page);
+        const m = await t.page.evaluate(() => {
+            const btn = document.querySelector('.sxng-cite-btn');
+            const icon = btn.querySelector('.sxng-cite-icon');
+            const p = btn.closest('.sxng-md-p') || btn.parentElement;
+            const br = btn.getBoundingClientRect();
+            const bcs = getComputedStyle(btn);
+            const bw = parseFloat(bcs.borderLeftWidth), bt = parseFloat(bcs.borderTopWidth);
+            const out = {
+                hasIcon: !!icon,
+                padBoxH: +(br.height - 2 * bt).toFixed(2),
+                padBoxLeft: +(br.left + bw).toFixed(2),
+                pillRight: +(br.left + br.width - bw).toFixed(2),
+                pillBottom: +(br.top + br.height - bt).toFixed(2),
+                pillOverflow: bcs.overflow,
+                lineBox: parseFloat(getComputedStyle(p).lineHeight),
+                pillH: +br.height.toFixed(2),
+            };
+            if (icon) {
+                const ir = icon.getBoundingClientRect();
+                const ics = getComputedStyle(icon);
+                const img = icon.querySelector('img');
+                Object.assign(out, {
+                    w: +ir.width.toFixed(2), h: +ir.height.toFixed(2),
+                    insetLeft: +(ir.left - (br.left + bw)).toFixed(2),
+                    insetTop: +(ir.top - (br.top + bt)).toFixed(2),
+                    insetRight: +((br.left + br.width - bw) - (ir.left + ir.width)).toFixed(2),
+                    insetBottom: +((br.top + br.height - bt) - (ir.top + ir.height)).toFixed(2),
+                    radius: ics.borderRadius, iconOverflow: ics.overflow,
+                    alignSelf: ics.alignSelf, aspect: ics.aspectRatio,
+                    img: !!img, natural: img ? img.naturalWidth : -1,
+                    /* The disc must sit BESIDE the label, not under it. */
+                    gapToLabel: +(btn.querySelector('.sxng-cite-label').getBoundingClientRect().left - ir.right).toFixed(2),
+                });
+            }
+            return out;
+        });
+        console.log('    measured: ' + JSON.stringify(m));
+        check('the pill has a favicon disc', m.hasIcon);
+        check('disc spans the pill\'s full inner height', Math.abs(m.h - m.padBoxH) <= 0.1, `disc=${m.h} padBox=${m.padBoxH}`);
+        check('disc starts at the left border', Math.abs(m.insetLeft) <= 0.1, JSON.stringify(m));
+        check('disc is flush with the top and bottom of the padding box',
+              Math.abs(m.insetTop) <= 0.1 && Math.abs(m.insetBottom) <= 0.1, JSON.stringify(m));
+        check('disc is a square, so its 50% radius is a circle', Math.abs(m.w - m.h) <= 0.1, `w=${m.w} h=${m.h}`);
+        check('disc clips its own image', m.iconOverflow === 'hidden' && /50%/.test(m.radius), JSON.stringify(m));
+        check('the disc is sized by the pill, not by a hardcoded number',
+              m.alignSelf === 'stretch' && /^1(\s*\/\s*1)?$/.test(m.aspect), JSON.stringify(m));
+        /* naturalWidth is the fixture's own size (48), NOT 1: it must be a REAL
+           icon size or the assertion below cannot see the bug it exists for --
+           an in-flow <img> sizes the disc from its content, and a 1x1 fixture
+           hides that completely. */
+        check('a real image decoded from the signed proxy route', m.img === true && m.natural === 48, JSON.stringify(m));
+        check('the PILL is not a scroll container (that would move it in the line box)',
+              m.pillOverflow === 'visible', m.pillOverflow);
+        check('disc does not overlap the label', m.gapToLabel >= 0, 'gap=' + m.gapToLabel);
+        check('still one line-height tall', m.pillH <= m.lineBox + 0.5, JSON.stringify(m));
+    } finally { await t.close(); }
+}
+{
+    /* NO FAVICON -- the placeholder. Must re-use the glyph's own background
+       rather than invent a colour, and must keep the same geometry: an empty
+       tinted circle in exactly the place the icon goes is what the pill looked
+       like before favicons, and it is what makes a missing icon look intentional
+       rather than broken. */
+    const t = await withCard('A source with no icon [3].', 'light');
+    try {
+        await waitDone(t.page);
+        const m = await t.page.evaluate(() => {
+            const btn = document.querySelector('.sxng-cite-btn');
+            const icon = btn.querySelector('.sxng-cite-icon');
+            const br = btn.getBoundingClientRect();
+            const bcs = getComputedStyle(btn);
+            const bt = parseFloat(bcs.borderTopWidth), bw = parseFloat(bcs.borderLeftWidth);
+            const ir = icon.getBoundingClientRect();
+            /* The mute lives on the placeholder LAYER, so that is what has to be
+               read. Asserting it on the box is what let the first version pass:
+               box opacity also multiplies into the favicon and fades it to grey. */
+            const layer = getComputedStyle(icon, '::before');
+            return {
+                cls: icon.className,
+                img: !!icon.querySelector('img'),
+                w: +ir.width.toFixed(2), h: +ir.height.toFixed(2),
+                padBoxH: +(br.height - 2 * bt).toFixed(2),
+                insetLeft: +(ir.left - (br.left + bw)).toFixed(2),
+                boxOpacity: getComputedStyle(icon).opacity,
+                layerBg: layer.backgroundColor, layerOpacity: layer.opacity,
+                layerRadius: layer.borderRadius,
+            };
+        });
+        console.log('    measured: ' + JSON.stringify(m));
+        check('no favicon -> the plain disc, not a broken image', m.cls.includes('sxng-cite-icon-plain') && !m.img, m.cls);
+        check('placeholder is the same full-height circle', Math.abs(m.h - m.padBoxH) <= 0.1 && Math.abs(m.w - m.h) <= 0.1, JSON.stringify(m));
+        check('placeholder sits flush left like the icon does', Math.abs(m.insetLeft) <= 0.1, JSON.stringify(m));
+        /* currentColor resolves against the pill's own ink, so the assertion is
+           on the RESOLVED colour -- which is what proves the token is inherited
+           rather than a grey that will drift from a custom theme. */
+        check('the placeholder layer re-uses the glyph ink (currentColor at 0.55)',
+              m.layerOpacity === '0.55' && m.layerBg === 'rgba(68, 68, 68, 0.72)',
+              JSON.stringify(m));
+        check('the placeholder layer is itself a circle', /50%/.test(m.layerRadius), m.layerRadius);
+        check('the BOX stays opaque, so a real favicon is never faded with it',
+              m.boxOpacity === '1', 'boxOpacity=' + m.boxOpacity);
+    } finally { await t.close(); }
+}
+{
+    /* A resolver that has no icon for the host: the image must degrade to the
+       disc, never to a torn-image glyph. 404 is served by failing the request. */
+    const t = await withCard('Broken icon [1].', 'light');
+    try {
+        await waitDone(t.page);
+        /* Force the failure after the fact: the fixture serves a valid gif, so
+           fire onerror the way a dead resolver would. */
+        const m = await t.page.evaluate(async () => {
+            const btn = document.querySelector('.sxng-cite-btn');
+            const icon = btn.querySelector('.sxng-cite-icon');
+            const img = icon.querySelector('img');
+            if (img) img.dispatchEvent(new Event('error'));
+            await new Promise(r => setTimeout(r, 30));
+            const ir = icon.getBoundingClientRect();
+            const ics = getComputedStyle(icon);
+            return { img: !!icon.querySelector('img'), cls: icon.className,
+                     w: +ir.width.toFixed(2), h: +ir.height.toFixed(2), bg: ics.backgroundColor };
+        });
+        check('a failed icon falls back to the plain disc', !m.img && m.cls.includes('sxng-cite-icon-plain'), JSON.stringify(m));
+        check('the disc keeps its geometry after the image is dropped', Math.abs(m.w - m.h) <= 0.1 && m.w > 8, JSON.stringify(m));
+        check('the placeholder paints behind it', m.bg !== 'rgba(0, 0, 0, 0)', m.bg);
+    } finally { await t.close(); }
+}
+{
+    /* THE UNRESOLVED PILL gets the disc and requests NOTHING. It has no host,
+       so an <img> here would fire a signed-proxy lookup per unresolvable marker
+       -- a request storm on a page whose engines returned nothing. */
+    const t = await withCard('No sources at all [5], [22].', 'light', { card: { urls: [], sources: [] } });
+    try {
+        await waitDone(t.page);
+        const m = await t.page.evaluate(() => {
+            const icon = document.querySelector('.sxng-cite-icon');
+            const ics = icon ? getComputedStyle(icon) : {};
+            const layer = icon ? getComputedStyle(icon, '::before') : {};
+            return { n: document.querySelectorAll('.sxng-cite-icon').length,
+                     imgs: document.querySelectorAll('.sxng-cite-icon img').length,
+                     plain: icon ? icon.className.includes('sxng-cite-icon-plain') : null,
+                     /* Read the LAYER, not the box: the box must stay at 1 so a
+                        real favicon is never faded, and a 0.3 on the box would
+                        multiply with the layer's 0.55 into 0.165. */
+                     boxOpacity: ics.opacity, layerOpacity: layer.opacity };
+        });
+        const proxied = (t.reqs || []).filter(u => u.startsWith('/favicon_proxy')).length;
+        check('unresolved pills draw a disc each', m.n === 1 && m.plain === true, JSON.stringify(m));
+        check('unresolved pills create no image element', m.imgs === 0, 'imgs=' + m.imgs);
+        check('unresolved pills request no favicon at all', proxied === 0, 'requests=' + proxied);
+        check('the unresolved disc stays muted (0.3 on the placeholder layer)', m.layerOpacity === '0.3', JSON.stringify(m));
+        check('and its box stays opaque', m.boxOpacity === '1', 'boxOpacity=' + m.boxOpacity);
+    } finally { await t.close(); }
+}
+{
+    /* The icon and the label must name the SAME source. Asserted against a
+       fixture whose FIRST source has a domain the label cannot use, so a
+       renderer that took the icon from picked[0] while the label walked forward
+       would put one site's icon beside another site's name. */
+    const http = await import('http');
+    const puppeteer = (await import('puppeteer')).default;
+    const urls = ['https://en.wikipedia.org/wiki/Paris', 'https://france.fr/x'];
+    const sources = [
+        { u: urls[0], t: 'Paris', s: 'x', f: '/favicon_proxy?authority=en.wikipedia.org&h=aaa' },
+        { u: urls[1], t: 'France', s: 'y', f: '/favicon_proxy?authority=france.fr&h=bbb' },
+    ];
+    const card = cardHtml({ context: 'ctx', urls, sources });
+    const html = wrap(card, 'light');
+    const srv = http.createServer((req, res) => {
+        if (req.url.startsWith('/super-ai-overview/stream')) {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('Two [1, 2].'); res.end(); return;
+        }
+        if (req.url.startsWith('/favicon_proxy')) {
+            res.writeHead(200, { 'Content-Type': 'image/gif' });
+            res.write(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
+            return res.end();
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(html);
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const browser = await puppeteer.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1100, height: 900 });
+    await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}`, { waitUntil: 'domcontentloaded' });
+    try {
+        await waitDone(page);
+        const m = await page.evaluate(() => {
+            const btn = document.querySelector('.sxng-cite-btn');
+            return { label: btn.querySelector('.sxng-cite-label').textContent,
+                     src: (btn.querySelector('.sxng-cite-icon img') || {}).src || '' };
+        });
+        check('a multi-source pill labels the leading source', m.label === 'en.wikipedia.org', m.label);
+        check('and shows the LEADING source\'s favicon', /authority=en\.wikipedia\.org/.test(m.src), m.src);
+    } finally { await browser.close(); srv.close(); }
+}
+{
+    /* A poisoned or regressed metadata field must not be able to create an
+       <img> in the pill. The value is minted by our own server, so this is a
+       regression alarm rather than input parsing -- but the alarm has to work. */
+    const http = await import('http');
+    const puppeteer = (await import('puppeteer')).default;
+    const evil = [
+        { u: 'https://x.example/a', t: 'X', s: 's', f: 'data:image/svg+xml;base64,AAAA' },
+        { u: 'https://y.example/b', t: 'Y', s: 's', f: 'https://evil.example/i.png' },
+        { u: 'https://z.example/c', t: 'Z', s: 's', f: 'javascript:alert(9)' },
+    ];
+    const fired = [];
+    const card = cardHtml({ context: 'ctx', urls: evil.map(e => e.u), sources: evil });
+    const html = wrap(card, 'light');
+    const srv = http.createServer((req, res) => {
+        if (req.url.startsWith('/super-ai-overview/stream')) {
+            /* Three SEPARATE sentences: "[1] [2] [3]" would coalesce into one
+               badge (a whitespace gap is one run), and then one disc is the
+               correct answer while three is a broken expectation. */
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('Poison [1]. Also [2]. Also [3].'); res.end(); return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(html);
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const browser = await puppeteer.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    const page = await browser.newPage();
+    page.on('dialog', d => { fired.push(d.message()); d.dismiss(); });
+    await page.setViewport({ width: 1100, height: 900 });
+    await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}`, { waitUntil: 'domcontentloaded' });
+    try {
+        await waitDone(page);
+        const m = await page.evaluate(() => ({
+            imgs: document.querySelectorAll('.sxng-cite-icon img').length,
+            discs: document.querySelectorAll('.sxng-cite-icon-plain').length,
+            /* No off-origin request either: an absolute third-party URL would
+               send the reader's browser to a resolver directly. */
+            srcs: [...document.querySelectorAll('.sxng-cite-icon img')].map(i => i.src),
+        }));
+        check('a non-proxy favicon url creates no img in the pill', m.imgs === 0, JSON.stringify(m));
+        check('every poisoned source still gets the placeholder disc', m.discs === 3, JSON.stringify(m));
+        check('no dialog fired from a poisoned icon field', fired.length === 0, JSON.stringify(fired));
+    } finally { await browser.close(); srv.close(); }
+}
+
+{
+    /* WHAT THE DISC ACTUALLY PAINTS. Every computed-style reading in the group
+       above was green while the favicon rendered GREY: the mute was a box-level
+       `opacity: .55`, and opacity multiplies into the whole subtree, so it faded
+       the image with the placeholder. A pure-red icon painted rgb(163,163,165).
+       No stylesheet reading, no diff, and no screenshot-by-eye catches that
+       reliably; sampling the disc's own pixels does.
+
+       Nothing is hovered here on purpose -- see sampleDisc's note. */
+    const t = await withCard('Paris is the capital of France [1].', 'light');
+    try {
+        await waitDone(t.page);
+        const dec = await assertIconIsRed(t.page);
+        check('the fixture icon really paints red (otherwise every pixel below is a lie)',
+              dec.ok, JSON.stringify(dec));
+        const d = await sampleDisc(t.page, 0);
+        console.log('    sampled: ' + JSON.stringify(d));
+        /* A collapsed disc has no pixels to sample, which is itself the failure
+           -- so guard rather than destructure, or the group dies with a TypeError
+           and the suites after it never run. */
+        const [r, g, b] = d && d.centre ? d.centre : [-1, -1, -1];
+        check('the disc is fully opaque, so a favicon is not washed out', parseFloat(d.opacity) === 1, 'opacity=' + d.opacity);
+        check('the favicon paints its OWN red, at full strength', !!d.centre && r >= 200 && g <= 80 && b <= 80,
+              'centre=' + JSON.stringify(d.centre) + ' size=' + d.width + 'x' + d.height);
+    } finally { await t.close(); }
+}
+{
+    /* The placeholder must PAINT -- a disc that is present, correctly sized and
+       transparent is worse than no disc at all, and a box-only assertion cannot
+       tell the two apart. Measured against the same pill fill: the muted glyph
+       ink over --sxng-cite-bg has to land as a visible grey. */
+    const t = await withCard('A source with no icon [3].', 'light');
+    try {
+        await waitDone(t.page);
+        const d = await sampleDisc(t.page, 0);
+        console.log('    sampled: ' + JSON.stringify(d));
+        const [r, g, b] = d && d.centre ? d.centre : [-1, -1, -1];
+        check('the placeholder disc has an area at all', !!d && d.width > 4 && d.height > 4,
+              'size=' + (d && d.width) + 'x' + (d && d.height));
+        check('the placeholder paints something (not an empty hole)', !!d.centre && !(r > 248 && g > 248 && b > 248), 'centre=' + JSON.stringify(d.centre));
+        check('it reads as GREY -- glyph ink over the pill, no colour of its own',
+              !!d.centre && Math.abs(r - g) <= 12 && Math.abs(g - b) <= 12, 'centre=' + JSON.stringify(d.centre));
+        check('it is muted rather than full-strength ink', !!d.centre && r >= 110 && r <= 220, 'centre=' + JSON.stringify(d.centre));
+    } finally { await t.close(); }
+}
+{
+    /* Unresolved muting, measured rather than read off a stylesheet. The bug it
+       guards: putting the 0.3 on the BOX multiplies with the placeholder's 0.55
+       to 0.165 -- the disc does not mute, it disappears. */
+    let ordinary = null;
+    {
+        const t = await withCard('Baseline placeholder [3].', 'light');
+        try { await waitDone(t.page); const s = await sampleDisc(t.page, 0); ordinary = s && s.centre; }
+        finally { await t.close(); }
+    }
+    const t = await withCard('Unresolved marker [99].', 'light', { card: { urls: [], sources: [] } });
+    try {
+        await waitDone(t.page);
+        const d = await sampleDisc(t.page, 0);
+        console.log('    unresolved=' + JSON.stringify(d && d.centre) + '  ordinary=' + JSON.stringify(ordinary));
+        /* Both samples must exist before they can be compared: an unguarded
+           index into a null sample throws and forfeits every later group. */
+        check('both discs were large enough to sample', !!d.centre && !!ordinary,
+              'unresolved=' + JSON.stringify(d && [d.width, d.height]) + ' ordinary=' + JSON.stringify(ordinary));
+        check('the unresolved disc is LIGHTER than an ordinary placeholder',
+              !!d.centre && !!ordinary && d.centre[0] > ordinary[0] + 6,
+              `${JSON.stringify(d.centre)} vs ${JSON.stringify(ordinary)}`);
+        check('and still visible, not multiplied into the background', !!d.centre && d.centre[0] < 250, 'centre=' + JSON.stringify(d.centre));
+    } finally { await t.close(); }
+}
+
+/* --------------------------------------------------- RIDING THE SENTENCE
+   The claim that a screenshot cannot make and that a per-element check MISSED
+   during development: the chip's own domain text must sit on the same baseline
+   as the sentence around it. A stretched flex item does not participate in
+   baseline alignment, so once the full-height disc became the first item the
+   container synthesized its baseline at the disc's BOTTOM margin edge -- the
+   chip rode 4.7px above the sentence and the paragraph's line box grew to make
+   room, pushing the surrounding text down. Every in-pill measurement stayed
+   perfect, so only a comparison against the surrounding text catches it.
+
+   Comparing text runs, not boxes: an element rect includes leading, so two runs
+   on the same baseline can have different element bottoms. The range rect is
+   the ink. Measured reference points: fixed 0.00 / 0.14, the pre-favicon dot
+   1.06 / -1.2, the unfixed disc -4.85 / +4.71. */
+console.log('\n=== THE CHIP RIDES THE SENTENCE\'S BASELINE ===');
+{
+    const t = await withCard('Paris is the capital of France [1] and the sentence keeps going here.', 'light');
+    try {
+        await waitDone(t.page);
+        const m = await t.page.evaluate(() => {
+            const btn = document.querySelector('.sxng-cite-btn');
+            const p = btn.closest('.sxng-md-p') || btn.parentElement;
+            const runRect = (el) => {
+                const r = document.createRange();
+                r.selectNodeContents(el);
+                const rects = [...r.getClientRects()].filter(x => x.height > 0);
+                const bottom = rects.reduce((a, x) => Math.max(a, x.bottom), -1e9);
+                const top = rects.reduce((a, x) => Math.min(a, x.top), 1e9);
+                return { top, bottom };
+            };
+            const sent = runRect(p.querySelector('.sxng-chunk'));
+            const lab = runRect(btn.querySelector('.sxng-cite-label'));
+            const br = btn.getBoundingClientRect();
+            return {
+                labelVsSentenceBottom: +(lab.bottom - sent.bottom).toFixed(2),
+                labelVsSentenceTop: +(lab.top - sent.top).toFixed(2),
+                overhangAbove: +(sent.top - br.top).toFixed(2),
+                overhangBelow: +(br.bottom - sent.bottom).toFixed(2),
+            };
+        });
+        console.log('    measured: ' + JSON.stringify(m));
+        check('the domain text sits on the sentence\'s baseline',
+              Math.abs(m.labelVsSentenceBottom) <= 1.5, 'delta=' + m.labelVsSentenceBottom);
+        check('the domain reads at the sentence\'s x-height',
+              m.labelVsSentenceTop >= 2 && m.labelVsSentenceTop <= 5, 'delta=' + m.labelVsSentenceTop);
+        check('the chip does not ride above the sentence text',
+              m.overhangAbove <= 0.5, 'overhang=' + m.overhangAbove);
+        check('the chip hangs below the baseline, as a badge should',
+              m.overhangBelow >= 1.5, 'overhang=' + m.overhangBelow);
+    } finally { await t.close(); }
+}
+
+/* ------------------------------------------- THE SAME PILL INSIDE A LIST
+   Everything above cites from a paragraph, where `.sxng-md-p` exists and the
+   line box is easy to name. A citation inside a list item has NO `.sxng-md-p`
+   ancestor at all, and that difference is where a whole class of bug hides: the
+   first live probe graded list-embedded pills against `btn.parentElement`, which
+   is the pill's own span -- whose computed line-height is the button's shrunk
+   0.78em value (12.92px) rather than the item's 23.04px. "The pill fits one
+   line-height" then compared an 18.63px pill to 12.92px and failed 7/7 on a
+   correct build, while the baseline check found no prose under the pill and
+   measured nothing at all.
+
+   So this group asserts what the paragraph group asserts, with the reference
+   resolved by an ancestor walk that starts OUTSIDE the pill and requires a line
+   box at least as tall as the chip. If the walk ever regresses to the pill's own
+   font, `onLineFound` goes false and the group fails loudly instead of silently
+   grading an empty set. */
+console.log('\n=== THE SAME PILL INSIDE A LIST ITEM ===');
+{
+    const t = await withCard('- Transistor invented in 1947 [1]\n- Bardeen and Brattain built it [2]\n', 'light');
+    try {
+        await waitDone(t.page);
+        const m = await t.page.evaluate(() => {
+            const pills = [...document.querySelectorAll('.sxng-cite')].map((w) => {
+                const btn = w.querySelector('.sxng-cite-btn');
+                const label = btn.querySelector('.sxng-cite-label');
+                const icon = btn.querySelector('.sxng-cite-icon');
+                const br = btn.getBoundingClientRect();
+                const bcs = getComputedStyle(btn);
+                const bt = parseFloat(bcs.borderTopWidth), bw = parseFloat(bcs.borderLeftWidth);
+                const li = btn.closest('li.sxng-md-li');
+                /* Nearest ancestor that could actually hold the chip. Start at the
+                   wrapper span's parent, never at the button: the pill and its
+                   button carry the shrunk font, and their line-height is not the
+                   line the reader reads on. */
+                let p = btn.closest('.sxng-md-p');
+                if (!p) {
+                    for (let e = w.parentElement; e && !p; e = e.parentElement) {
+                        const lh = parseFloat(getComputedStyle(e).lineHeight);
+                        if (Number.isFinite(lh) && lh >= br.height) p = e;
+                    }
+                }
+                const prose = (root) => {
+                    const out = [];
+                    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+                        acceptNode: (n) => (n.parentElement && n.parentElement.closest('.sxng-cite'))
+                            ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+                    });
+                    let n;
+                    while ((n = tw.nextNode())) {
+                        if (!(n.textContent || '').trim()) continue;
+                        const r = document.createRange(); r.selectNodeContents(n);
+                        for (const x of r.getClientRects()) if (x.height > 0) out.push(x);
+                    }
+                    return out;
+                };
+                const lines = p ? prose(p) : [];
+                const centre = (br.top + br.bottom) / 2;
+                const line = lines.length
+                    ? lines.reduce((a, x) => (Math.abs((x.top + x.bottom) / 2 - centre)
+                                            < Math.abs((a.top + a.bottom) / 2 - centre) ? x : a), lines[0])
+                    : null;
+                const lr = document.createRange(); lr.selectNodeContents(label);
+                const labRects = [...lr.getClientRects()].filter((x) => x.height > 0);
+                const labBottom = labRects.length ? Math.max(...labRects.map((x) => x.bottom)) : NaN;
+                const ir = icon.getBoundingClientRect();
+                return {
+                    inList: !!li,
+                    lineBox: p ? +parseFloat(getComputedStyle(p).lineHeight).toFixed(2) : null,
+                    onLineFound: !!line,
+                    pillH: +br.height.toFixed(2),
+                    /* The padding box, and the DISC's own height -- the two that
+                       must be equal. Comparing pillH to padH instead compares the
+                       pill to its own padding and can never pass. */
+                    padH: +(br.height - 2 * bt).toFixed(2),
+                    discH: +ir.height.toFixed(2),
+                    discW: +ir.width.toFixed(2),
+                    insetLeft: +(ir.left - (br.left + bw)).toFixed(2),
+                    insetTop: +(ir.top - (br.top + bt)).toFixed(2),
+                    square: +(ir.width - ir.height).toFixed(2),
+                    labelVsLineBottom: line ? +(labBottom - line.bottom).toFixed(2) : null,
+                    /* A line-height read from the pill's own font is the tell: it is
+                       smaller than the chip, which no real line can be. */
+                    lineIsTallerThanPill: !!line && parseFloat(getComputedStyle(p).lineHeight) >= br.height,
+                };
+            });
+            return { n: pills.length, pills };
+        });
+        console.log('    measured: ' + JSON.stringify(m));
+        check('both list citations rendered', m.n === 2, 'pills=' + m.n);
+        check('they are really inside <li> elements', m.pills.every((p) => p.inList), JSON.stringify(m.pills.map((p) => p.inList)));
+        check('the list item\'s own line box is found, not the pill\'s font',
+              m.pills.every((p) => p.onLineFound && p.lineIsTallerThanPill),
+              JSON.stringify(m.pills.map((p) => [p.onLineFound, p.lineIsTallerThanPill, p.lineBox, p.pillH])));
+        check('the pill stays within the list item\'s line-height',
+              m.pills.every((p) => p.pillH <= p.lineBox + 0.5),
+              JSON.stringify(m.pills.map((p) => [p.pillH, p.lineBox])));
+        check('the disc is still the pill\'s full inner height inside a list',
+              m.pills.every((p) => Math.abs(p.discH - p.padH) <= 0.1 && Math.abs(p.square) <= 0.1
+                                   && Math.abs(p.discW - p.discH) <= 0.1),
+              JSON.stringify(m.pills.map((p) => [p.discH, p.padH, p.square, p.discW])));
+        check('and still starts at the left border',
+              m.pills.every((p) => Math.abs(p.insetLeft) <= 0.1 && Math.abs(p.insetTop) <= 0.1),
+              JSON.stringify(m.pills.map((p) => [p.insetLeft, p.insetTop])));
+        check('the domain text rides the list item\'s baseline',
+              m.pills.every((p) => p.onLineFound && Math.abs(p.labelVsLineBottom) <= 1.5),
+              JSON.stringify(m.pills.map((p) => p.labelVsLineBottom)));
     } finally { await t.close(); }
 }
 

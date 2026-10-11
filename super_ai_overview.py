@@ -758,7 +758,10 @@ INTERACTIVE_CSS = '''
                                the whole line. min-width:0 lets the label shrink below its
                                content size, which is what makes the ellipsis reachable. */
                             max-width: 14rem;
-                            padding: 0.13rem 0.46rem 0.13rem 0.4rem;
+                            /* padding-left is 0 so the favicon disc starts AT the pill's
+                               left edge; padding-block stays, and the disc grows through it
+                               with negative block margins rather than the pill growing. */
+                            padding: 0.13rem 0.46rem 0.13rem 0;
                             border: 1px solid var(--sxng-cite-border, var(--sxng-surface-soft));
                             border-radius: 999px;
                             background: var(--sxng-cite-bg, var(--sxng-surface-soft));
@@ -778,15 +781,119 @@ INTERACTIVE_CSS = '''
                             outline: 2px solid var(--color-result-link-font, #000bbb);
                             outline-offset: 1px;
                         }
-                        .sxng-cite-glyph {
+                        /* THE PILL'S ICON -- the source's favicon, or a plain disc when the
+                           visitor's favicon_resolver is off or the host has no icon.
+
+                           "Full-sized circle, flush left, the pill's own cap is the clip":
+                           the pill is a 999px radius on a pill of height H, so its left cap
+                           IS a semicircle of radius H/2. A disc of the pill's full inner
+                           height, sitting flush against the inside of the left border, is
+                           therefore CONCENTRIC with that cap -- its edge traces exactly the
+                           curve the border already draws. That is what makes it read as the
+                           pill clipping the image into a circle, and it needs no
+                           overflow:hidden on the pill: clipping the pill's box would also
+                           turn it into a scroll container, and an inline-block that clips
+                           does not sit on the text baseline the same way -- the pill would
+                           shift inside the line box this component fights to keep at one
+                           line-height. The disc is the only thing clipped, by its own
+                           border-radius: 50%.
+
+                           Height comes from the flex line, never from a hardcoded number:
+                           align-self:stretch sizes the margin box to the line's cross size
+                           (the label's line box -- stretched items do not feed that size
+                           back, so there is no circularity), and the negative block margins
+                           grow the disc back through the pill's own padding so it spans the
+                           whole inside. Change the padding or the line-height and the disc
+                           follows; it cannot silently stop being full-height. */
+                        .sxng-cite-icon {
                             flex: 0 0 auto;
-                            width: 0.34rem; height: 0.34rem;
+                            align-self: stretch;
+                            /* The disc is the containing block for its own image, so
+                               the image can be taken out of flow (below) without
+                               escaping the pill. Positioned on the BASE rule rather
+                               than only the placeholder variant: the placeholder
+                               class is unconditional today, but sizing must not
+                               depend on a sibling rule still being there. */
+                            position: relative;
+                            /* Must match .sxng-cite-btn's padding-block exactly: this is
+                               what turns "stretch to the text line" into "stretch to the
+                               pill's inside". Asserted by measurement in cite.mjs. */
+                            margin-block: -0.13rem;
+                            aspect-ratio: 1;
+                            border-radius: 50%;
+                            overflow: hidden;
+                            background: var(--sxng-cite-fav-bg, var(--sxng-surface-soft));
+                        }
+                        /* The placeholder: the glyph's own ink (currentColor, the colour
+                           the dot was painted with before favicons existed) rather than a
+                           new grey, so a source with no icon keeps the dot that was always
+                           there.
+
+                           The mute is a 0.55 OPACITY on a painted layer of its own -- NOT
+                           on the box. opacity multiplies into the whole subtree, so a
+                           faded box fades the favicon inside it with everything else:
+                           measured with a solid red test icon, the disc painted
+                           rgb(168,169,170) -- grey -- instead of red. The pseudo-element
+                           carries the 0.55 and the image paints above it, so the icon
+                           arrives at full strength while the placeholder still fills the
+                           disc during the load (no empty void between paint and decode). */
+                        .sxng-cite-icon.sxng-cite-icon-plain {
+                            position: relative;
+                        }
+                        .sxng-cite-icon.sxng-cite-icon-plain::before {
+                            content: '';
+                            position: absolute;
+                            inset: 0;
                             border-radius: 50%;
                             background: currentColor;
                             opacity: 0.55;
                         }
+                        /* The image is OUT OF FLOW, and that is what makes the
+                           disc's geometry belong to the pill rather than to the
+                           icon. An in-flow <img> is the flex item's content, and a
+                           flex item's base size follows its content: a real favicon
+                           is 32/48/64px, which made the disc 48x48 and the pill 50px
+                           tall on a 23px line -- destroying the one-line-height
+                           budget this component exists to protect. Measured with a
+                           1x1 fixture the bug was invisible, which is why the
+                           fixture now serves 48x48.
+
+                           absolute + inset:0 gives the disc no in-flow content, so
+                           align-self:stretch sizes its height from the flex line and
+                           aspect-ratio:1 makes it square -- no hardcoded number, and
+                           it still tracks the pill if padding or line-height change.
+                           Measured against the in-flow version: disc 48x48/pill 50px
+                           becomes disc 16.72x16.72/pill 18.72px.
+
+                           Being positioned also keeps it painted ABOVE the
+                           placeholder ::before (both are positioned, so tree order
+                           decides, and the image comes second). An unpositioned image
+                           was covered by the placeholder and painted rgb(181,27,27)
+                           instead of the icon's rgb(255,0,0). */
+                        .sxng-cite-icon img {
+                            position: absolute;
+                            inset: 0;
+                            width: 100%; height: 100%;
+                            /* cover, not contain: the disc is a fixed circle and a favicon
+                               that does not fill it would leave the placeholder showing
+                               through as a ring. */
+                            object-fit: cover;
+                            display: block;
+                        }
                         .sxng-cite-label {
                             min-width: 0;
+                            /* Pin the pill's baseline to the label's own text baseline.
+                               Without this the chip rides 4.7px above the sentence: a
+                               stretched flex item does not participate in baseline
+                               alignment, so once the disc became the first item the
+                               container synthesized its baseline at the disc's BOTTOM
+                               margin edge and the whole pill was pulled up onto the
+                               baseline -- and the paragraph's line box grew to make room,
+                               pushing the surrounding text down. vertical-align cannot
+                               fix this (the button is a flex item, so the property is
+                               inert); the baseline has to come from an item that declares
+                               it. Measured, not assumed -- see cite.mjs's sentence group. */
+                            align-self: baseline;
                             /* The truncation itself: single line, ellipsis, no wrap. */
                             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
                         }
@@ -891,7 +998,15 @@ INTERACTIVE_CSS = '''
                             background: transparent;
                             border-style: dashed;
                         }
-                        .sxng-cite.sxng-cite-unresolved .sxng-cite-glyph { opacity: 0.3; }
+                        /* Same muted disc, no favicon: an unresolved source has no host to
+                           look up, so it gets the placeholder rather than a broken image
+                           request. 0.55 -> 0.3 is the one opacity change carried over from
+                           the old glyph rule so this still reads as visibly NOT a source.
+
+                           Targeted at the painted layer, not the box: the box's own opacity
+                           would MULTIPLY with the placeholder's 0.55 (0.165) and the disc
+                           would vanish rather than mute. */
+                        .sxng-cite.sxng-cite-unresolved .sxng-cite-icon.sxng-cite-icon-plain::before { opacity: 0.3; }
 
                         /* The menu row for a source that does not exist. Not a link, so it
                            must not invite the pointer: no hover background, and a muted
@@ -1515,7 +1630,10 @@ CITATION_HELPER_JS = r'''
                             const btn = document.createElement('button');
                             btn.type = 'button';
                             btn.className = 'sxng-cite-btn';
-                            btn.appendChild(citeTextEl('sxng-cite-glyph', ''));
+                            /* No source, so no host, so no favicon: pass nothing and get the
+                               plain disc. An <img> here would fire a request per unresolved
+                               pill for a host we cannot even name. */
+                            btn.appendChild(citePillIconEl(''));
                             btn.appendChild(citeTextEl('sxng-cite-label', CITE_UNKNOWN_LABEL));
                             const extra = indices.length - 1;
                             if (extra > 0) btn.appendChild(citeTextEl('sxng-cite-more', '+' + extra));
@@ -1605,6 +1723,48 @@ CITATION_HELPER_JS = r'''
                                 box.appendChild(img);
                             } else {
                                 box.appendChild(citeTextEl('sxng-cite-fav-initial', initial));
+                            }
+                            return box;
+                        }
+
+                        /* THE PILL'S ICON: the leading source's favicon, clipped into a
+                           circle that is concentric with the pill's own left cap (see the
+                           rule in the stylesheet for why the cap needs no overflow:hidden
+                           to do the clipping).
+
+                           A source with no favicon gets a plain disc that re-uses the
+                           glyph's own background -- currentColor at 0.55 -- rather than
+                           inventing a second placeholder. The menu row can afford a letter
+                           avatar because it has room for one and sits next to the title; a
+                           disc the width of the pill's height has no room for a glyph that
+                           would not read as a smudge, and an empty tinted circle is what
+                           the pill looked like before favicons existed.
+
+                           Same acceptance rule as the menu row, for the same reason: the
+                           value is minted by our own server, so demanding the signed proxy
+                           route is a regression alarm. Anything else -- a data: url, a
+                           third-party absolute URL -- gets the disc, so a renderer
+                           regression cannot quietly start inlining 40 KB blobs per source or
+                           sending the reader to a resolver directly.
+                           onerror is the same story for a host the resolver has no icon
+                           for: degrade to the disc, never to a torn-image glyph. */
+                        function citePillIconEl(favicon) {
+                            const box = document.createElement('span');
+                            box.className = 'sxng-cite-icon sxng-cite-icon-plain';
+                            box.setAttribute('aria-hidden', 'true');
+                            const root = (typeof script_root !== 'undefined' && script_root) ? script_root : '';
+                            const expect = root + '/favicon_proxy?';
+                            if (typeof favicon === 'string' && favicon.indexOf(expect) === 0) {
+                                const img = document.createElement('img');
+                                img.src = favicon;
+                                img.alt = '';
+                                img.loading = 'lazy';
+                                img.decoding = 'async';
+                                /* Drop the image and let the disc's own background show:
+                                   the box keeps the class that paints the placeholder, so
+                                   this is a removal rather than a re-shape. */
+                                img.onerror = function () { img.remove(); };
+                                box.appendChild(img);
                             }
                             return box;
                         }
@@ -1751,18 +1911,28 @@ CITATION_HELPER_JS = r'''
                             const btn = document.createElement('button');
                             btn.type = 'button';
                             btn.className = 'sxng-cite-btn';
-                            btn.appendChild(citeTextEl('sxng-cite-glyph', ''));
+
+                            /* The leading picked source, computed HERE rather than at the
+                               label. The icon and the label are two renderings of one fact
+                               -- "this badge is about en.wikipedia.org" -- and if the icon
+                               were taken from picked[0] while the label walks forward to the
+                               first entry with a parseable domain, a leading source with a
+                               malformed url would put one site's favicon next to another
+                               site's name. Both now come from the same variable, and the
+                               suite asserts they agree. */
+                            let lead = null;
+                            let labelDomain = '';
+                            for (const p of picked) {
+                                const d = citeDomain(p.url);
+                                if (d) { lead = p; labelDomain = d; break; }
+                            }
+                            btn.appendChild(citePillIconEl(lead && lead.src ? lead.src.f : ''));
 
                             /* The label is the leading source's domain and "+N" counts the
                                EXTRA SOURCES. Not distinct domains: "[1, 2]" citing two
                                articles on the same site is still two sources the reader has
                                to open, and hiding the count because the host repeats would
                                understate what the badge opens onto. */
-                            let labelDomain = '';
-                            for (const p of picked) {
-                                labelDomain = citeDomain(p.url);
-                                if (labelDomain) break;
-                            }
                             btn.appendChild(citeTextEl('sxng-cite-label', labelDomain || 'sources'));
                             const extra = picked.length - 1;
                             if (extra > 0) btn.appendChild(citeTextEl('sxng-cite-more', '+' + extra));
@@ -6740,7 +6910,10 @@ class SXNGPlugin(Plugin):
 
         Returns '' when the visitor's favicon_resolver preference is empty or
         unknown, which is exactly how SearXNG decides not to show favicons at
-        all; the pill then falls back to a letter avatar.
+        all. '' is a real answer, not a missing one: the pill renders that as a
+        plain disc and the menu row as a letter avatar, both in the same place
+        and size the icon would have occupied, so a visitor with favicons turned
+        off sees an intentional disc rather than a broken image.
         """
         if not authority:
             return ''

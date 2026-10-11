@@ -156,7 +156,10 @@
                             const btn = document.createElement('button');
                             btn.type = 'button';
                             btn.className = 'sxng-cite-btn';
-                            btn.appendChild(citeTextEl('sxng-cite-glyph', ''));
+                            /* No source, so no host, so no favicon: pass nothing and get the
+                               plain disc. An <img> here would fire a request per unresolved
+                               pill for a host we cannot even name. */
+                            btn.appendChild(citePillIconEl(''));
                             btn.appendChild(citeTextEl('sxng-cite-label', CITE_UNKNOWN_LABEL));
                             const extra = indices.length - 1;
                             if (extra > 0) btn.appendChild(citeTextEl('sxng-cite-more', '+' + extra));
@@ -246,6 +249,48 @@
                                 box.appendChild(img);
                             } else {
                                 box.appendChild(citeTextEl('sxng-cite-fav-initial', initial));
+                            }
+                            return box;
+                        }
+
+                        /* THE PILL'S ICON: the leading source's favicon, clipped into a
+                           circle that is concentric with the pill's own left cap (see the
+                           rule in the stylesheet for why the cap needs no overflow:hidden
+                           to do the clipping).
+
+                           A source with no favicon gets a plain disc that re-uses the
+                           glyph's own background -- currentColor at 0.55 -- rather than
+                           inventing a second placeholder. The menu row can afford a letter
+                           avatar because it has room for one and sits next to the title; a
+                           disc the width of the pill's height has no room for a glyph that
+                           would not read as a smudge, and an empty tinted circle is what
+                           the pill looked like before favicons existed.
+
+                           Same acceptance rule as the menu row, for the same reason: the
+                           value is minted by our own server, so demanding the signed proxy
+                           route is a regression alarm. Anything else -- a data: url, a
+                           third-party absolute URL -- gets the disc, so a renderer
+                           regression cannot quietly start inlining 40 KB blobs per source or
+                           sending the reader to a resolver directly.
+                           onerror is the same story for a host the resolver has no icon
+                           for: degrade to the disc, never to a torn-image glyph. */
+                        function citePillIconEl(favicon) {
+                            const box = document.createElement('span');
+                            box.className = 'sxng-cite-icon sxng-cite-icon-plain';
+                            box.setAttribute('aria-hidden', 'true');
+                            const root = (typeof script_root !== 'undefined' && script_root) ? script_root : '';
+                            const expect = root + '/favicon_proxy?';
+                            if (typeof favicon === 'string' && favicon.indexOf(expect) === 0) {
+                                const img = document.createElement('img');
+                                img.src = favicon;
+                                img.alt = '';
+                                img.loading = 'lazy';
+                                img.decoding = 'async';
+                                /* Drop the image and let the disc's own background show:
+                                   the box keeps the class that paints the placeholder, so
+                                   this is a removal rather than a re-shape. */
+                                img.onerror = function () { img.remove(); };
+                                box.appendChild(img);
                             }
                             return box;
                         }
@@ -392,18 +437,28 @@
                             const btn = document.createElement('button');
                             btn.type = 'button';
                             btn.className = 'sxng-cite-btn';
-                            btn.appendChild(citeTextEl('sxng-cite-glyph', ''));
+
+                            /* The leading picked source, computed HERE rather than at the
+                               label. The icon and the label are two renderings of one fact
+                               -- "this badge is about en.wikipedia.org" -- and if the icon
+                               were taken from picked[0] while the label walks forward to the
+                               first entry with a parseable domain, a leading source with a
+                               malformed url would put one site's favicon next to another
+                               site's name. Both now come from the same variable, and the
+                               suite asserts they agree. */
+                            let lead = null;
+                            let labelDomain = '';
+                            for (const p of picked) {
+                                const d = citeDomain(p.url);
+                                if (d) { lead = p; labelDomain = d; break; }
+                            }
+                            btn.appendChild(citePillIconEl(lead && lead.src ? lead.src.f : ''));
 
                             /* The label is the leading source's domain and "+N" counts the
                                EXTRA SOURCES. Not distinct domains: "[1, 2]" citing two
                                articles on the same site is still two sources the reader has
                                to open, and hiding the count because the host repeats would
                                understate what the badge opens onto. */
-                            let labelDomain = '';
-                            for (const p of picked) {
-                                labelDomain = citeDomain(p.url);
-                                if (labelDomain) break;
-                            }
                             btn.appendChild(citeTextEl('sxng-cite-label', labelDomain || 'sources'));
                             const extra = picked.length - 1;
                             if (extra > 0) btn.appendChild(citeTextEl('sxng-cite-more', '+' + extra));

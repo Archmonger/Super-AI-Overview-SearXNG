@@ -180,6 +180,17 @@ for (const [n, want] of [
     ['appendChild(citeUnknownPillEl(nums, raw, urls))', 1], ['appendChild(citeUnknownRowEl(p))', 1],
     ['why: citeUnknownWhy(n, urls)', 1],
     ['def _engine_failure_reason', 1], ['__CITE_REASON__', 2],
+    /* ---- the favicon icon: reachable, and the only thing that clips -------- */
+    ['function citePillIconEl(', 1],
+    /* Asserted at the CALL, not the bare name -- the definition contains the
+       call as a substring. The resolved pill must take the favicon from the SAME
+       variable that feeds the label, or a leading source with an unparseable url
+       would show one site's icon beside another site's name. */
+    ["appendChild(citePillIconEl(lead && lead.src ? lead.src.f : ''))", 1],
+    /* The unresolved pill must request NOTHING: it has no host, so an <img> here
+       would fire a proxy request per unresolvable marker. */
+    ["appendChild(citePillIconEl(''))", 1],
+    ['let lead = null;', 1],
     /* The reason's whole path, asserted at each hop: computed, serialised,
        substituted, and received. A mutant that stopped computing it survived
        every browser suite, because the client tests inject the string through
@@ -215,5 +226,112 @@ if (!S.includes('--sxng-cite-sep:')) bad.push('cite-sep token never declared');
 if (/:\s*color-mix\(/.test(S)) bad.push('color-mix() used in a declaration');
 if (!S.includes('.sxng-cite-menu.sxng-cite-menu-open')) bad.push('menu open rule missing');
 if (/\.sxng-cite-menu \{\s*position: absolute/.test(S)) bad.push('menu still absolutely positioned');
+
+/* ---- 7. the favicon disc's geometry is a contract, not a look -------------
+   These are checked on the DECLARATIONS, with comments stripped, because the
+   rules carry prose that names overflow/background/translate while explaining
+   their absence -- a check that read the commentary would fail on the
+   explanation. The old .sxng-cite-glyph rule must be gone rather than merely
+   unused: a second disc rule that still paints would draw a dot inside the
+   favicon.
+
+   Two couplings are what make this fragile, and neither fails visibly:
+
+   (a) the disc reaches the pill's full inner height ONLY because its negative
+       block margin cancels the pill's padding-block. Change one and not the
+       other and the disc silently stops being full-height -- it either clips
+       inside the pill or overflows it. So the two numbers are compared here,
+       not just required to exist.
+
+   (b) the label must declare its own baseline. A stretched flex item does not
+       participate in baseline alignment, so with the disc as first item the
+       container synthesizes its baseline at the disc's bottom margin edge and
+       the whole chip rides ~4.7px above the sentence while the paragraph's line
+       box grows. Every in-pill measurement stays perfect, so only a comparison
+       against the surrounding text catches it -- which is why cite.mjs asserts
+       the label's text run against the sentence's text run. */
+{
+    const ruleBody = (sel) => {
+        const m = new RegExp('(?:^|\n)[ \t]*' + sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[ \t]*\\{').exec(S);
+        if (!m) return null;
+        const open = m.index + m[0].lastIndexOf('{');
+        const close = S.indexOf('}', open);
+        return close < 0 ? null : S.slice(open + 1, close);
+    };
+    const decls = (body) => body.replace(/\/\*[\s\S]*?\*\//g, '');
+    const btn = decls(ruleBody('.sxng-cite-btn') ?? '');
+    const icon = decls(ruleBody('.sxng-cite-icon') ?? '');
+    const label = decls(ruleBody('.sxng-cite-label') ?? '');
+
+    if (/\.sxng-cite-glyph\s*\{/.test(S)) bad.push('the old .sxng-cite-glyph rule still paints a dot');
+    if (!btn) bad.push('.sxng-cite-btn rule missing');
+    if (!icon) bad.push('.sxng-cite-icon rule missing -- the pill has no favicon disc');
+    if (!label) bad.push('.sxng-cite-label rule missing');
+
+    /* No left padding: the disc must start AT the border, not inside it. */
+    if (!/padding:\s*([\d.]+rem)\s+[\d.]+rem\s+[\d.]+rem\s+0\s*;/.test(btn)) {
+        bad.push('.sxng-cite-btn must keep padding-left at 0 so the favicon starts at the pill\'s left border');
+    }
+    /* The disc is clipped by its OWN radius, and the pill is not a scroll
+       container: overflow:hidden on the pill would change how the line box is
+       built and how the baseline is synthesized. */
+    if (!/border-radius:\s*50%\s*;/.test(icon)) bad.push('.sxng-cite-icon must clip itself with border-radius:50%');
+    if (!/overflow:\s*hidden\s*;/.test(icon)) bad.push('.sxng-cite-icon must hide the image square that pokes past the circle');
+    if (/overflow\s*:/.test(btn)) bad.push('.sxng-cite-btn must not clip (overflow) -- that makes the pill a scroll container and moves it in the line box');
+    /* Height comes from the flex line, never from a hardcoded size: a fixed
+       height would silently stop matching the pill the moment padding or
+       line-height changed. */
+    if (!/align-self:\s*stretch\s*;/.test(icon)) bad.push('.sxng-cite-icon must stretch to the flex line instead of carrying a height');
+    if (!/aspect-ratio:\s*1\s*;/.test(icon)) bad.push('.sxng-cite-icon must stay square so border-radius:50% is a circle');
+    if (/^\s*(?:width|height)\s*:/m.test(decls(icon.replace(/\s+/g, ' ')).replace(/;/g, ';\n'))) {
+        bad.push('.sxng-cite-icon must not hardcode width/height -- the disc is sized by the pill it fills');
+    }
+    /* The coupling: |margin-block| must equal the pill's padding-block. */
+    const pad = /padding:\s*([\d.]+)rem/.exec(btn);
+    const mg = /margin-block:\s*-([\d.]+)rem/.exec(icon);
+    if (!pad || !mg) {
+        bad.push('the disc must grow through the pill padding via a negative block margin');
+    } else if (pad[1] !== mg[1]) {
+        bad.push(`disc margin-block -${mg[1]}rem does not cancel the pill's padding-block ${pad[1]}rem (the disc would not be full height)`);
+    }
+    /* The placeholder re-uses the glyph's ink rather than inventing a colour. */
+    if (!/\.sxng-cite-icon\.sxng-cite-icon-plain::before\s*\{[^}]*background:\s*currentColor/.test(S)) {
+        bad.push('a source with no favicon must fall back to the glyph ink (currentColor)');
+    }
+    /* The mute lives on the placeholder layer, never on the box: opacity
+       multiplies into the subtree, so a faded box fades the favicon with it.
+       Measured with a solid red icon -- on the box it painted rgb(168,169,170),
+       grey; on the layer it paints red. */
+    if (/\.sxng-cite-icon\.sxng-cite-icon-plain\s*\{[^}]*\bopacity\s*:/.test(S)) {
+        bad.push('the placeholder mute must sit on the ::before layer, not on .sxng-cite-icon -- box opacity fades the favicon inside it');
+    }
+    /* The image must be OUT OF FLOW, for two reasons that measurement settled:
+       an in-flow <img> is the flex item's content, so a 48px favicon made the
+       disc 48x48 and the PILL 50px tall on a 23px line; and an unpositioned
+       image is painted over by the positioned placeholder (rgb(181,27,27)
+       instead of rgb(255,0,0)). absolute+inset:0 fixes both at once. */
+    const imgRuleBody = ruleBody('.sxng-cite-icon img');
+    if (imgRuleBody === null) bad.push('.sxng-cite-icon img rule is missing');
+    const imgRule = decls(imgRuleBody ?? '');
+    if (!/position\s*:\s*absolute/.test(imgRule) || !/inset\s*:\s*0/.test(imgRule)) {
+        bad.push('.sxng-cite-icon img must be position:absolute with inset:0 -- an in-flow favicon sizes the disc and grows the pill past one line-height');
+    }
+    /* Which needs the disc itself to be the containing block. */
+    if (!/position\s*:\s*relative/.test(icon)) {
+        bad.push('.sxng-cite-icon must be position:relative to contain its absolutely positioned image');
+    }
+    if (!/align-self:\s*baseline\s*;/.test(label)) {
+        bad.push('.sxng-cite-label must declare align-self:baseline, or the stretched disc becomes the pill\'s synthesized baseline and the chip rides above the sentence');
+    }
+    /* The muted unresolved disc is the one opacity change carried over from the
+       old glyph rule; without it an unresolved source looks as trustworthy as a
+       real one. */
+    /* On the ::before layer for the same reason: opacity on the box would
+       multiply with the placeholder's 0.55 and the disc would vanish instead of
+       mute. Measured: 0.165 over white is indistinguishable from nothing. */
+    if (!/sxng-cite-unresolved \.sxng-cite-icon\.sxng-cite-icon-plain::before\s*\{\s*opacity:\s*0\.3/.test(S)) {
+        bad.push('the unresolved pill must mute its placeholder layer (opacity 0.3 on the ::before)');
+    }
+}
 console.log(bad.length ? 'POST-CHECK FAIL:\n  ' + bad.join('\n  ') : 'post-checks OK (' + toks.length + ' cite tokens)');
 process.exit(bad.length ? 1 : 0);

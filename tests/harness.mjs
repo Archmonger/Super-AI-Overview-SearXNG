@@ -14,10 +14,24 @@ article{display:block}
 export async function open(theme = 'light', answer = '', opts = {}) {
     /* reducedMotion is opt-in per test: emulating it globally would stop the
        streaming fade and the code-copy transitions the other suites assert on. */
-    const { every = 17, delay = 5, b64 = 'eyJ0ZXN0IjoxfQ==', urlState = false, hash = '', reducedMotion = false } = opts;
+    /* favicons serves the signed proxy route the plugin's own metadata points
+       at. Without it every authored favicon 404s, onerror fires and the image
+       removes itself -- so a suite asserting "the pill shows the source's icon"
+       would be asserting a path production never takes. Off by default so
+       suites that count elements are unaffected. */
+    const { every = 17, delay = 5, b64 = 'eyJ0ZXN0IjoxfQ==', urlState = false, hash = '', reducedMotion = false,
+            favicons = false } = opts;
     const card = cardHtml({ context: 'ctx', urlState });
     const srv = http.createServer(async (req, res) => {
         const u = new URL(req.url, 'http://x');
+        if (favicons && u.pathname === '/favicon_proxy') {
+            /* 1x1 gif: naturalWidth is then a real "it decoded" signal rather
+               than 0-by-absence, which is what makes an img assertion mean
+               something instead of passing on a missing image. */
+            res.writeHead(200, { 'Content-Type': 'image/gif', 'Cache-Control': 'no-store' });
+            res.write(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
+            res.end(); return;
+        }
         if (u.pathname === '/super-ai-overview/stream') {
             res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
             for (let i = 0; i < answer.length; i += every) { res.write(answer.slice(i, i + every)); await new Promise(r => setTimeout(r, delay)); }

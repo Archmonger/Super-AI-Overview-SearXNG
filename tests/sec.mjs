@@ -5,30 +5,50 @@ const DANGER = /<(script|img|iframe|svg|object|embed)\b|<[a-z][^>]*\s(onerror|on
 const PROBE = () => {
     const d = document.getElementById('sxng-stream-data');
     const all = [d, ...d.querySelectorAll('*')];
+    /* The pill's favicon and the copy button's icon are AUTHORED chrome, so they
+       are excluded from the pattern-matching the same way -- and, crucially, the
+       exclusion is not allowed to be silent: the probe returns how many of each
+       it found and the caller asserts those counts. Without that, "zero
+       dangerous elements" passes just as happily when the allowlist swallowed
+       every image on the page as when an injected image was correctly refused. */
+    const authoredIcon = (e) => !!e.closest('button.sxng-code-copy')
+        || (e.tagName === 'IMG' && !!e.closest('.sxng-cite-icon'));
     return {
-        /* Strip the copy button's own chrome before pattern-matching: it is an
-           authored inline <svg>, which the DANGER regex would otherwise flag as if
-           it were injected markup. What must stay clean is everything else. */
         html: (function(){ const c = d.cloneNode(true);
             c.querySelectorAll('button.sxng-code-copy').forEach(b => b.remove());
+            c.querySelectorAll('.sxng-cite-icon').forEach(b => b.remove());
             return c.innerHTML; })(),
         text: d.textContent,
         code: d.querySelectorAll('.sxng-md-code-wrap').length,
         codeText: [...d.querySelectorAll('code.sxng-md-codeblock')].map(c => c.textContent).join('\n'),
         handlers: all.flatMap(e => [...e.attributes].filter(a => /^on[a-z]/i.test(a.name)).map(a => a.name + '=' + a.value)).slice(0, 8),
         badHref: [...d.querySelectorAll('a')].map(a => a.getAttribute('href') || '').filter(h => /^\s*(javascript|vbscript|data:text\/html)/i.test(h)),
-        // the copy button's own <svg> icon is chrome, not payload
-        elDanger: [...d.querySelectorAll('script,iframe,img,svg,object,embed')]
-            .filter(e => !e.closest('button.sxng-code-copy')).length,
+        elDanger: [...d.querySelectorAll('script,iframe,img,svg,object,embed')].filter(e => !authoredIcon(e)).length,
+        /* Positive controls, so the allowlist above is shown to be narrow. */
+        allImgs: [...d.querySelectorAll('img')].map(i => i.getAttribute('src') || ''),
+        pillImgs: [...d.querySelectorAll('.sxng-cite-icon img')].map(i => i.getAttribute('src') || ''),
+        pills: d.querySelectorAll('.sxng-cite').length,
     };
 };
-const XSS = '## Head\n```\n<script>alert(1)<\/script>\n<img src=x onerror=alert(2)>\n[evil](javascript:alert(3))\n<svg onload=alert(4)>\n<iframe src="https://e"></iframe>\n```\nafter';
+/* The payloads, plus a real citation: an answer that cites AND is attacked is
+   the shape the boundary actually has to hold. Without the [1] no pill is
+   rendered inside the answer region at all, and every assertion below about
+   images would be a test of nothing. */
+const XSS = '## Head\n```\n<script>alert(1)<\/script>\n<img src=x onerror=alert(2)>\n[evil](javascript:alert(3))\n<svg onload=alert(4)>\n<iframe src="https://e"></iframe>\n```\nafter [1]';
 for (const theme of ['light', 'dark']) {
-    const { page, errors, close } = await open(theme, XSS, { every: 7, delay: 3 });
+    const { page, errors, close } = await open(theme, XSS, { every: 7, delay: 3, favicons: true });
     ok(await waitDone(page, 25000, 1), theme + ' xss fence: completed');
     const r = await page.evaluate(PROBE);
     ok(r.code === 1, theme + ' xss fence: block built', 'code=' + r.code);
-    ok(r.elDanger === 0, theme + ' xss fence: zero dangerous elements rendered outside the copy button', 'n=' + r.elDanger);
+    /* The control first: if the pill never rendered, "no dangerous elements"
+       would be true only because the region was empty. */
+    ok(r.pills === 1, theme + ' xss fence: the citation pill really rendered inside the answer region', 'pills=' + r.pills);
+    ok(r.pillImgs.length === 1 && /^\/favicon_proxy\?/.test(r.pillImgs[0]),
+       theme + ' xss fence: the pill shows the source favicon from the signed proxy route', JSON.stringify(r.pillImgs));
+    /* The only image in the whole answer region is the one we authored. That is
+       what makes the elDanger exclusion above safe rather than convenient. */
+    ok(r.allImgs.length === 1, theme + ' xss fence: exactly one img in the answer region, and it is ours', JSON.stringify(r.allImgs));
+    ok(r.elDanger === 0, theme + ' xss fence: zero dangerous elements rendered outside the authored chrome', 'n=' + r.elDanger);
     ok(r.handlers.length === 0, theme + ' xss fence: zero handler attributes anywhere', JSON.stringify(r.handlers));
     ok(r.badHref.length === 0, theme + ' xss fence: zero dangerous hrefs', JSON.stringify(r.badHref));
     ok(!DANGER.test(r.html), theme + ' xss fence: no unescaped dangerous markup in innerHTML');

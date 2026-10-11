@@ -2,10 +2,10 @@
 
 A single-file SearXNG plugin that renders an AI answer card on search results: a
 streamed answer from an OpenAI-compatible endpoint, a self-contained markdown
-renderer, citation pills that collapse `[1][5]` into `(domain +1)`, a
-server-side answer cache, a collapsible reasoning region, and an optional tool
-loop that lets the model search the instance itself when the page's results fall
-short.
+renderer, citation pills that collapse `[1][5]` into a leading favicon, the
+source's domain and a `+N` count, a server-side answer cache, a collapsible
+reasoning region, and an optional tool loop that lets the model search the
+instance itself when the page's results fall short.
 
 The plugin is one Python file with no dependencies beyond SearXNG itself. Drop it
 in, point two environment variables at your gateway, and it registers its own
@@ -65,6 +65,26 @@ header) until they settle.
 
 `GET /super-ai-overview/cached-answer` serves a stored answer so a repeated question costs a
 SQLite lookup instead of a model call.
+
+### What a citation pill shows
+
+A pill is the leading source's favicon, then its domain, then `+N` for the extra
+sources behind the badge. The favicon is a full-height disc flush against the
+pill's left border: because the pill rounds to `999px`, its left cap *is* a
+semicircle of half the pill's height, so a disc of that height sitting at the
+inside of the border is concentric with the cap and reads as the pill clipping
+the icon into a circle. The disc takes its height from the pill's own line
+(`align-self: stretch` plus a block margin that cancels the pill's padding) rather
+than from the image's intrinsic size, so a 48px favicon cannot grow the pill past
+one line-height, and the icon is absolutely positioned so it never contributes
+size at all.
+
+A source with no favicon -- resolver unset, unknown host, or a failed request --
+gets a plain disc in exactly the same place, painted with the ink the old numeric
+dot used, so a missing icon looks intentional rather than broken. The unresolved
+badge (`(unknown)`, nothing to cite) mutes that disc further and fires no request:
+it has no host to look up, and an `<img>` there would be one signed-proxy lookup
+per marker on a page whose engines returned nothing.
 
 ### When the results are not enough
 
@@ -158,7 +178,7 @@ and the list of harness traps that each produced a false green once live in
 
 ```bash
 node tools/build.mjs --verify   # the artifact matches a rebuild
-npm install && npm run test     # 17 deterministic suites
+npm install && npm run test     # 18 deterministic suites
 ```
 
 ## Limitations

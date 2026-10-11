@@ -116,6 +116,38 @@ Each of these produced a false green once, so read them before writing a test:
   half-written answer and conclude a working build renders nothing.
 - Gate assertions on their precondition. An answer that cited nothing yields zero
   badges, so the badge suite must skip rather than pass on an empty set.
+- Size a fixture like the thing it imitates. A 1x1 favicon made every geometry
+  assertion pass while an in-flow `<img>` sized the disc from its content: a real
+  48px icon grew the pill to 50px on a 23px line. An icon with no intrinsic size
+  cannot push a box, so it cannot prove a box was pushed.
+- Computed style cannot tell you what *paints*. A box-level `opacity` faded the
+  favicon to grey (`rgb(163,163,165)` for a pure-red icon) while `opacity`,
+  `background` and every rect read exactly as intended. Screenshot the element's
+  own clip and sample the centre pixel; and keep the mute on a pseudo-element
+  layer, since box opacity multiplies into everything inside it.
+- Check the served fixture's own colour before trusting a pixel assertion about
+  it. `naturalWidth === 1` proves a decode, not a paint: a malformed payload
+  reports a real size while rendering transparent, and then "the icon is there"
+  and "the icon is missing" return identical numbers.
+- Choose a test target from the population you are about to measure. A live probe
+  that starved "the second `/favicon_proxy` authority seen on the wire" was
+  starving SearXNG's own result-list icons, so the placeholder group graded an
+  empty set while reporting a successful starve. Ask the DOM which hosts a pill
+  actually owns.
+- A hover assertion must survive the overlay that legitimately covers the
+  target. The card starts collapsed with a full-width `Show more` button painted
+  over the answer, so `elementFromPoint` on the badge returned that button and
+  the menu never opened: the suite blamed the menu. Expand first, then assert
+  `elementFromPoint` returns the badge before trusting the hover.
+- Resolve a layout reference from outside the component. Measuring a pill's
+  "line" from `btn.parentElement` reads the pill's own shrunk font (12.92px) and
+  declares an 18.63px badge too tall; a list item has no `.sxng-md-p` at all, so
+  paragraph-only coverage hides it. Walk ancestors for one whose line box can
+  actually contain the chip.
+- A helper that throws aborts every later group, which reads as those groups
+  passing. Screenshotting a collapsed (zero-width) disc threw out of the suite
+  and made four groups look green that had never run. Return a failed sample and
+  assert on it.
 - When testing through a route, assert which module owns it. Importing
   `searx.webapp` registers the *deployed* plugin, so a probe that posts to
   `/super-ai-overview/stream` after that import measures the installed file no matter which path

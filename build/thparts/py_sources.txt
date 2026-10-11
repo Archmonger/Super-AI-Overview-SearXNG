@@ -89,7 +89,10 @@
 
         Returns '' when the visitor's favicon_resolver preference is empty or
         unknown, which is exactly how SearXNG decides not to show favicons at
-        all; the pill then falls back to a letter avatar.
+        all. '' is a real answer, not a missing one: the pill renders that as a
+        plain disc and the menu row as a letter avatar, both in the same place
+        and size the icon would have occupied, so a visitor with favicons turned
+        off sees an intentional disc rather than a broken image.
         """
         if not authority:
             return ''
