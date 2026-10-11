@@ -1,0 +1,8 @@
+                /* Close the rung rather than a card: the pill survives the action, and
+                   writing the label last, unconditionally, is correct whichever of the
+                   closer tag and the stream-end sweep ran first -- pillEnd is idempotent
+                   once the rung's live class is gone, so data-tl-final-label is what a
+                   later sweep repeats instead of falling back to "Thoughts". */
+                const past = query ? ('Researched: ' + query) : 'Researched';
+                pillEnd(researchItem, past);
+            }

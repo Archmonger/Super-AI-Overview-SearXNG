@@ -1,0 +1,9 @@
+                        isResearching = true;
+                        researchRaw = '';
+                        /* Built entirely with createElement + textContent, because a
+                           model-chosen query and remote titles are both untrusted and
+                           this page has no CSP to fall back on. The rung lives on the
+                           response's single pill rather than in a card of its own. */
+                        researchItem = pillBegin('search', 'Researching');
+                        streamBuffer = streamBuffer.substring(rOpen + RSX_OPEN.length);
+                        rsxMirrorLabel('');

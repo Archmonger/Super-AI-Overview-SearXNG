@@ -1,0 +1,26 @@
+            function endReasoning(detailsEl) {
+                if (!detailsEl || !detailsEl.classList) return;
+                if (!detailsEl.classList.contains('sxng-reasoning-live')) return;
+                detailsEl.classList.remove('sxng-reasoning-live');
+                const body = detailsEl.querySelector('.sxng-thought-content');
+                const sum = detailsEl.querySelector('summary');
+                const started = body && Number(body.dataset.thoughtStart);
+                if (started) {
+                    const secs = Math.max(1, Math.round((Date.now() - started) / 1000));
+                    /* The attribute MUST live on the summary, not the <details>:
+                       content: attr(...) resolves against the element the
+                       pseudo-element belongs to, so a summary::after can only ever
+                       read attributes off the summary itself. Set on the parent it
+                       simply renders nothing. */
+                    if (sum) sum.setAttribute('data-thought-duration', secs + 's');
+                    /* The start stamp is one-shot; keeping it would let a later call
+                       recompute a duration measured from long ago. */
+                    delete body.dataset.thoughtStart;
+                }
+                /* The label switches tense once reasoning is over. Both strings are
+                   generated content, so neither is ever copied. */
+                if (sum) sum.setAttribute('data-live-label', 'Thoughts');
+            }
+
+            
+            if (cursor) cursor.remove();

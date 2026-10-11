@@ -45,11 +45,16 @@ const APPLYERS = [
     /* Edit-a-sent-message: client-only, and last because its post-checks assert
        on the whole assembled file, including text earlier appliers installed. */
     'edit_apply.mjs',
+    /* One action pill per response: collapses the per-action reasoning and research
+       disclosures into a single pill that holds a timeline of the actions. It
+       rewrites blocks th_apply and sws_js_apply installed, so it runs after them,
+       and after edit_apply so its post-checks see the whole assembled file. */
+    'tl_apply.mjs',
 ];
-/* Everything an applier may read besides live.py. thparts/ is copied whole:
-   picking fragments out by name would break the build the day an applier starts
-   reading a new one. */
-const FRAGMENTS = ['cache_block.py', 'inline_v2.js', 'thparts'];
+/* Everything an applier may read besides live.py. thparts/ and tlparts/ are copied
+   whole: picking fragments out by name would break the build the day an applier
+   starts reading a new one. */
+const FRAGMENTS = ['cache_block.py', 'inline_v2.js', 'thparts', 'tlparts'];
 
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const verify = process.argv.includes('--verify');

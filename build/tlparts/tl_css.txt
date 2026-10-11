@@ -1,0 +1,95 @@
+                        /* ------------------------------------------------------------------
+                           The action timeline inside the pill
+                           ------------------------------------------------------------------
+                           One <details class="sxng-reasoning"> per response holds every
+                           action the model took -- reasoning blocks and self-directed
+                           searches -- as a rung on this rail. The rules above remain the
+                           card; these draw the rail, the nodes and the per-action row.
+
+                           The rail is two segments per rung -- above the node and below
+                           it -- rather than one border on the body, so it can start at the
+                           FIRST node and stop at the LAST one. A body-height border would
+                           run past the last rung to the card's edge, which reads as "more
+                           actions are coming" forever; one ::before per item cannot do it
+                           either, because hiding it on the last rung would also hide the
+                           segment connecting the previous node to it. The two segments
+                           meet exactly at the box edges, so the rail stays unbroken.
+
+                           Node and rail share one centre line: the node spans
+                           0.31rem..0.81rem, so both segments stop at 0.56rem, and the
+                           rail's own centre is 0.3rem -- the node's centre -- placed by
+                           calc() against its 1.5px width rather than by a second
+                           hand-tuned offset that would drift the day either changed.
+                           ------------------------------------------------------------------ */
+                        .sxng-tl-body {
+                            display: flex; flex-direction: column;
+                            padding: 0.1rem 0.7rem 0.62rem;
+                            animation: sxng-fade-in 0.25s ease-out;
+                        }
+                        .sxng-tl-item {
+                            position: relative;
+                            padding: 0.18rem 0 0.18rem 1.15rem;
+                            min-width: 0;
+                        }
+                        .sxng-tl-item::before, .sxng-tl-item::after {
+                            content: '';
+                            position: absolute;
+                            left: calc(0.3rem - 0.75px);
+                            width: 1.5px;
+                            background: var(--sxng-tl-rail, var(--sxng-hairline, #ddd));
+                        }
+                        .sxng-tl-item::before { top: 0; height: 0.56rem; }
+                        .sxng-tl-item::after { top: 0.56rem; bottom: 0; }
+                        /* First rung: nothing above its node. Last rung: nothing below
+                           it. An only child gets neither, so a single action reads as a
+                           node with no dangling line. */
+                        .sxng-tl-item:first-child::before { display: none; }
+                        .sxng-tl-item:last-child::after { display: none; }
+                        .sxng-tl-node {
+                            position: absolute; left: 0.05rem; top: 0.31rem;
+                            box-sizing: border-box;
+                            width: 0.5rem; height: 0.5rem; border-radius: 50%;
+                            border: 1.5px solid var(--sxng-tl-node, var(--sxng-thought-meta, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5)));
+                            background: var(--sxng-thought-bg, var(--sxng-surface-soft, #fff));
+                        }
+                        .sxng-tl-item-live .sxng-tl-node {
+                            border-color: var(--sxng-thought-accent, var(--color-result-link-font, #000bbb));
+                            background: var(--sxng-thought-accent, var(--color-result-link-font, #000bbb));
+                            animation: sxng-thought-pulse 1.25s ease-in-out infinite;
+                        }
+                        .sxng-tl-head {
+                            display: flex; align-items: baseline; gap: 0.5rem;
+                            min-width: 0;
+                        }
+                        .sxng-tl-label {
+                            min-width: 0; overflow: hidden;
+                            white-space: nowrap; text-overflow: ellipsis;
+                            font-size: 0.86em; font-weight: 600; letter-spacing: 0.02em;
+                            color: var(--sxng-tl-font, var(--sxng-thought-label, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.72)));
+                        }
+                        .sxng-tl-item-live .sxng-tl-label {
+                            color: var(--sxng-thought-label, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.72));
+                        }
+                        /* Per-action elapsed time. Read from the rung, not the card
+                           summary, so the one place a duration lives is the rung it
+                           belongs to. */
+                        .sxng-tl-meta {
+                            flex: 0 0 auto; margin-inline-start: auto;
+                            font-size: 0.82em; font-weight: 500;
+                            font-variant-numeric: tabular-nums;
+                            color: var(--sxng-tl-meta, var(--sxng-thought-meta, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5)));
+                        }
+                        /* The rung's own body: chain-of-thought text for a reasoning
+                           action, the adopted sources for a search. Reuses
+                           .sxng-thought-content so the two states stay one family, but
+                           replaces that rule's card padding -- the item already indents. */
+                        .sxng-tl-item .sxng-thought-content {
+                            padding: 0.2rem 0 0.05rem;
+                        }
+                        /* A reasoning rung's text arrives incrementally; an empty one
+                           would otherwise reserve a line of padding for nothing. */
+                        .sxng-tl-item .sxng-thought-content:empty { display: none; }
+                        @media (prefers-reduced-motion: reduce) {
+                            .sxng-tl-body { animation: none; }
+                            .sxng-tl-item-live .sxng-tl-node { animation: none; opacity: 0.8; }
+                        }

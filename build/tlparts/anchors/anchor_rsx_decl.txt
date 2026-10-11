@@ -1,0 +1,1 @@
+            let isResearching = false, researchEl = null, researchBody = null, researchRaw = '';

@@ -1445,6 +1445,101 @@ INTERACTIVE_CSS = '''
                             .sxng-reasoning summary,
                             .sxng-thought-chev { transition: none; }
                         }
+                        /* ------------------------------------------------------------------
+                           The action timeline inside the pill
+                           ------------------------------------------------------------------
+                           One <details class="sxng-reasoning"> per response holds every
+                           action the model took -- reasoning blocks and self-directed
+                           searches -- as a rung on this rail. The rules above remain the
+                           card; these draw the rail, the nodes and the per-action row.
+
+                           The rail is two segments per rung -- above the node and below
+                           it -- rather than one border on the body, so it can start at the
+                           FIRST node and stop at the LAST one. A body-height border would
+                           run past the last rung to the card's edge, which reads as "more
+                           actions are coming" forever; one ::before per item cannot do it
+                           either, because hiding it on the last rung would also hide the
+                           segment connecting the previous node to it. The two segments
+                           meet exactly at the box edges, so the rail stays unbroken.
+
+                           Node and rail share one centre line: the node spans
+                           0.31rem..0.81rem, so both segments stop at 0.56rem, and the
+                           rail's own centre is 0.3rem -- the node's centre -- placed by
+                           calc() against its 1.5px width rather than by a second
+                           hand-tuned offset that would drift the day either changed.
+                           ------------------------------------------------------------------ */
+                        .sxng-tl-body {
+                            display: flex; flex-direction: column;
+                            padding: 0.1rem 0.7rem 0.62rem;
+                            animation: sxng-fade-in 0.25s ease-out;
+                        }
+                        .sxng-tl-item {
+                            position: relative;
+                            padding: 0.18rem 0 0.18rem 1.15rem;
+                            min-width: 0;
+                        }
+                        .sxng-tl-item::before, .sxng-tl-item::after {
+                            content: '';
+                            position: absolute;
+                            left: calc(0.3rem - 0.75px);
+                            width: 1.5px;
+                            background: var(--sxng-tl-rail, var(--sxng-hairline, #ddd));
+                        }
+                        .sxng-tl-item::before { top: 0; height: 0.56rem; }
+                        .sxng-tl-item::after { top: 0.56rem; bottom: 0; }
+                        /* First rung: nothing above its node. Last rung: nothing below
+                           it. An only child gets neither, so a single action reads as a
+                           node with no dangling line. */
+                        .sxng-tl-item:first-child::before { display: none; }
+                        .sxng-tl-item:last-child::after { display: none; }
+                        .sxng-tl-node {
+                            position: absolute; left: 0.05rem; top: 0.31rem;
+                            box-sizing: border-box;
+                            width: 0.5rem; height: 0.5rem; border-radius: 50%;
+                            border: 1.5px solid var(--sxng-tl-node, var(--sxng-thought-meta, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5)));
+                            background: var(--sxng-thought-bg, var(--sxng-surface-soft, #fff));
+                        }
+                        .sxng-tl-item-live .sxng-tl-node {
+                            border-color: var(--sxng-thought-accent, var(--color-result-link-font, #000bbb));
+                            background: var(--sxng-thought-accent, var(--color-result-link-font, #000bbb));
+                            animation: sxng-thought-pulse 1.25s ease-in-out infinite;
+                        }
+                        .sxng-tl-head {
+                            display: flex; align-items: baseline; gap: 0.5rem;
+                            min-width: 0;
+                        }
+                        .sxng-tl-label {
+                            min-width: 0; overflow: hidden;
+                            white-space: nowrap; text-overflow: ellipsis;
+                            font-size: 0.86em; font-weight: 600; letter-spacing: 0.02em;
+                            color: var(--sxng-tl-font, var(--sxng-thought-label, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.72)));
+                        }
+                        .sxng-tl-item-live .sxng-tl-label {
+                            color: var(--sxng-thought-label, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.72));
+                        }
+                        /* Per-action elapsed time. Read from the rung, not the card
+                           summary, so the one place a duration lives is the rung it
+                           belongs to. */
+                        .sxng-tl-meta {
+                            flex: 0 0 auto; margin-inline-start: auto;
+                            font-size: 0.82em; font-weight: 500;
+                            font-variant-numeric: tabular-nums;
+                            color: var(--sxng-tl-meta, var(--sxng-thought-meta, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5)));
+                        }
+                        /* The rung's own body: chain-of-thought text for a reasoning
+                           action, the adopted sources for a search. Reuses
+                           .sxng-thought-content so the two states stay one family, but
+                           replaces that rule's card padding -- the item already indents. */
+                        .sxng-tl-item .sxng-thought-content {
+                            padding: 0.2rem 0 0.05rem;
+                        }
+                        /* A reasoning rung's text arrives incrementally; an empty one
+                           would otherwise reserve a line of padding for nothing. */
+                        .sxng-tl-item .sxng-thought-content:empty { display: none; }
+                        @media (prefers-reduced-motion: reduce) {
+                            .sxng-tl-body { animation: none; }
+                            .sxng-tl-item-live .sxng-tl-node { animation: none; opacity: 0.8; }
+                        }
 '''
 
 INTERACTIVE_HTML = '''
@@ -4083,7 +4178,241 @@ FRONTEND_JS_TEMPLATE = r"""
 
             let started = false;
             let collectedResponse = '';
-            let isThinking = false, thoughtDiv = null;
+            let isThinking = false, thoughtDiv = null, thoughtItem = null;
+            /* The response's single action pill: `el`/`body` are the card and its rail
+               (both created with the first rung, by pillEnsure), `count` drives the
+               header title, and the two stamps bound the total that title reports.
+               The header comment above the pill functions describes the model. */
+            const tl = { el: null, body: null, count: 0, firstStart: 0, lastEnd: 0, done: false };
+
+            /* ---- one action pill per response ------------------------------
+               Every action the model takes -- a reasoning block, a self-directed
+               web search -- used to draw its own disclosure, so a four-step answer
+               stacked four cards above the prose and pushed it off screen. One pill
+               now owns them all: its title is the CURRENT action's status
+               (Thinking -> Thoughts -> Researching: q -> ...), and when the stream
+               ends it becomes "Four actions completed in 12s", or the single
+               action's own title when only one ran.
+
+               The timeline is open while an action runs and collapses as soon as
+               answer prose appears (pillCollapse) -- those two states are the whole
+               interaction model, and no user state is fought over.
+
+               Creation is coupled to the first rung (pillEnsure is called only from
+               pillBegin), which is what guarantees a response with no actions draws
+               no pill: there is no moment in which an empty card exists. Each turn
+               runs its own startStream(), so a follow-up gets a fresh pill rather
+               than appending to the previous answer's. */
+
+            /* Seconds to "12s" or "1m 5s". One formatter for the per-rung duration and
+               the aggregate title, so the two can never disagree about the shape of a
+               duration; spelled rather than toFixed'd because the title is prose. */
+            function tlDur(secs) {
+                const s = Math.max(1, Math.round(secs));
+                if (s < 60) return s + 's';
+                return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+            }
+
+            /* The aggregate title's count, spelled out through five: "Four actions
+               completed in 12s" reads as prose, and past five digits stop being
+               shorter than the word. */
+            function tlCount(n) {
+                const words = ['No', 'One', 'Two', 'Three', 'Four', 'Five'];
+                return n < words.length ? words[n] : String(n);
+            }
+
+            /* The pill, built once per response. Elements only, never a markup
+               string: rung labels carry a query the model chose and rung bodies carry
+               remote titles and chain-of-thought, and the page ships no CSP header, so
+               createElement + textContent is the XSS boundary.
+
+               It hangs off the cursor, which is where this response's own nodes land:
+               an answer that acts before it speaks gets the pill above its prose, and
+               the rare stream that thinks mid-answer gets it wherever the first action
+               happened. It is deliberately NOT pinned to the top of the container -- on
+               a follow-up turn the container still holds the previous answer, and a pill
+               above that would attribute these actions to it. */
+            function pillEnsure() {
+                if (tl.el) return tl.el;
+                /* Only .sxng-reasoning + the live class: the card rule already owns
+                   the surface, and a second class nothing styles is a class someone
+                   later has to discover is dead. */
+                const details = document.createElement('details');
+                details.className = 'sxng-reasoning sxng-reasoning-live';
+                const sum = document.createElement('summary');
+                /* The header label and its elapsed time are CSS-generated
+                   (content: attr(...)) so "Copy answer" cannot paste either; the dot
+                   and chevron are empty elements for the same reason. */
+                sum.setAttribute('data-live-label', '');
+                const dot = document.createElement('span');
+                dot.className = 'sxng-thought-dot';
+                dot.setAttribute('aria-hidden', 'true');
+                const chev = document.createElement('span');
+                chev.className = 'sxng-thought-chev';
+                chev.setAttribute('aria-hidden', 'true');
+                sum.appendChild(dot);
+                sum.appendChild(chev);
+                details.appendChild(sum);
+                const body = document.createElement('div');
+                body.className = 'sxng-tl-body';
+                details.appendChild(body);
+                (cursor ? cursor.before(details) : data.appendChild(details));
+                tl.el = details;
+                tl.body = body;
+                return details;
+            }
+
+            /* Write the pill's title. `live` keeps the sheen on while an action runs;
+               asked to clear it, it does so only once no rung is live, so the sheen
+               stops the moment the last action closes rather than waiting for the whole
+               answer to stream. */
+            function pillTitle(label, live) {
+                if (!tl.el) return;
+                const sum = tl.el.querySelector('summary');
+                if (sum) sum.setAttribute('data-live-label', label || '');
+                if (live) { tl.el.classList.add('sxng-reasoning-live'); return; }
+                if (!tl.body || !tl.body.querySelector('.sxng-tl-item-live')) {
+                    tl.el.classList.remove('sxng-reasoning-live');
+                }
+            }
+
+            /* Close one rung: past-tense label, its own elapsed time, and the final
+               label remembered for whoever closes it next. `quiet` suppresses the title
+               write, which is what the end-of-stream sweep wants -- it closes whatever
+               the closer tokens missed without overwriting the aggregate title
+               pillFinish has already chosen. Returns whether it did anything, so the
+               two callers can share the guard instead of each remembering it. */
+            function tlCloseItem(item, finalLabel, quiet) {
+                if (!item || !item.classList || !item.classList.contains('sxng-tl-item-live')) return false;
+                item.classList.remove('sxng-tl-item-live');
+                const lab = item.querySelector('.sxng-tl-label');
+                const text = finalLabel || (lab ? lab.textContent : '');
+                if (lab && finalLabel) lab.textContent = finalLabel;
+                const meta = item.querySelector('.sxng-tl-meta');
+                const started = Number(item.dataset.tlStart);
+                if (meta && started && !meta.textContent) {
+                    meta.textContent = tlDur((Date.now() - started) / 1000);
+                }
+                if (item.dataset.tlStart) delete item.dataset.tlStart;
+                if (text) item.setAttribute('data-tl-final-label', text);
+                tl.lastEnd = Date.now();
+                if (!quiet) pillTitle(text, false);
+                return true;
+            }
+
+            /* Open a rung. Returns the item; its .sxng-thought-content is where the
+               owning machine puts the action's own text. Only ever called from the two
+               stream scanners, which have both drained their queue by the time
+               pillFinish runs -- `done` is one-shot precisely because nothing can open
+               a rung after the close, and an assertion-free guard for a case that
+               cannot happen would only hide it if that ever stopped being true. */
+            function pillBegin(kind, label) {
+                pillEnsure();
+                if (!tl.count) tl.firstStart = Date.now();
+                const item = document.createElement('div');
+                item.className = 'sxng-tl-item sxng-tl-item-live';
+                item.dataset.tlKind = kind;
+                item.dataset.tlStart = String(Date.now());
+                const node = document.createElement('span');
+                node.className = 'sxng-tl-node';
+                node.setAttribute('aria-hidden', 'true');
+                const head = document.createElement('div');
+                head.className = 'sxng-tl-head';
+                const lab = document.createElement('span');
+                lab.className = 'sxng-tl-label';
+                lab.textContent = label;
+                const meta = document.createElement('span');
+                meta.className = 'sxng-tl-meta';
+                meta.setAttribute('aria-hidden', 'true');
+                head.appendChild(lab);
+                head.appendChild(meta);
+                const body = document.createElement('div');
+                body.className = 'sxng-thought-content';
+                item.appendChild(node);
+                item.appendChild(head);
+                item.appendChild(body);
+                tl.body.appendChild(item);
+                tl.count++;
+                /* An action in progress is worth watching, so the rail opens for it;
+                   the first line of the answer closes it again. */
+                tl.el.setAttribute('open', '');
+                pillTitle(label, true);
+                return item;
+            }
+
+            /* Update a live rung's label -- the search query arriving while the
+               instance searches -- and mirror it into the pill title, which always
+               shows the current action. */
+            function pillRelabel(item, label) {
+                if (!item) return;
+                const lab = item.querySelector('.sxng-tl-label');
+                if (lab) lab.textContent = label;
+                if (item.classList.contains('sxng-tl-item-live')) pillTitle(label, true);
+            }
+
+            /* Close a rung from its own machine. Idempotent, because the closer token
+               and the end-of-stream sweep can both reach the same rung. */
+            function pillEnd(item, finalLabel) {
+                tlCloseItem(item, finalLabel, false);
+            }
+
+            /* Collapse the rail once the answer is on screen: the actions are context,
+               the answer is the point, and leaving the rail open pushed the prose below
+               the fold on exactly the long answers that needed it most. Cheap enough to
+               call from every render path. */
+            function pillCollapse() {
+                if (tl.el && tl.el.hasAttribute('open')) tl.el.removeAttribute('open');
+            }
+
+            /* Close the pill out. One action leaves its own title on the header -- a
+               count of one is noise -- with the elapsed time at the right, which is how
+               a lone reasoning block read before the timeline existed. More than one
+               spells the total into the title, and the per-rung durations stay on the
+               rungs, so the header never repeats a number twice. */
+            function pillFinish() {
+                if (!tl.el || tl.done) return;
+                tl.done = true;
+                /* Anything the closer tokens missed closes quietly first, so the title
+                   describes every rung that exists -- including a rung abandoned by a
+                   stream that died mid-search. */
+                if (tl.body) {
+                    Array.prototype.forEach.call(
+                        tl.body.querySelectorAll('.sxng-tl-item-live'),
+                        function (item) {
+                            /* An abandoned action gets the truth in past tense. Naming a
+                               search "Thoughts" -- which is what the old per-card sweep
+                               did to any live disclosure -- tells the reader a reasoning
+                               block ran when none did, and hides that the search never
+                               came back. */
+                            tlCloseItem(item,
+                                item.getAttribute('data-tl-kind') === 'search' ? 'Search interrupted' : 'Thoughts',
+                                true);
+                        }
+                    );
+                }
+                const secs = ((tl.lastEnd || Date.now()) - tl.firstStart) / 1000;
+                tl.el.classList.remove('sxng-reasoning-live');
+                tl.el.removeAttribute('open');
+                const sum = tl.el.querySelector('summary');
+                if (!sum) return;
+                if (tl.count === 1) {
+                    const only = tl.body.querySelector('.sxng-tl-item');
+                    const lab = only && only.querySelector('.sxng-tl-label');
+                    const text = (only && only.getAttribute('data-tl-final-label'))
+                        || (lab && lab.textContent) || 'Actions';
+                    const meta = only && only.querySelector('.sxng-tl-meta');
+                    /* The header carries the elapsed time, so the rung must not carry it
+                       too: with one action the two are the same measurement, and two
+                       copies of a number are two chances to disagree. */
+                    const stamp = (meta && meta.textContent) || tlDur(secs);
+                    if (meta) meta.textContent = '';
+                    sum.setAttribute('data-live-label', text);
+                    sum.setAttribute('data-thought-duration', stamp);
+                    return;
+                }
+                sum.setAttribute('data-live-label', tlCount(tl.count) + ' actions completed in ' + tlDur(secs));
+                sum.setAttribute('data-thought-duration', '');
+            }
             /* ---- research span state, and the machine that consumes them ----
                Declared next to the reasoning state for the same reason the reasoning
                machine is where it is: everything here parses one shared streamBuffer.
@@ -4097,7 +4426,7 @@ FRONTEND_JS_TEMPLATE = r"""
                only ever feeds one machine at a time. Calling both machines in both
                orders, with each deferring to whichever marker comes first, is what
                makes them composable. */
-            let isResearching = false, researchEl = null, researchBody = null, researchRaw = '';
+            let isResearching = false, researchItem = null, researchRaw = '';
 
             /* Length of the trailing run that could still grow into a delimiter. A
                network chunk boundary falls wherever the kernel likes, so the browser
@@ -4121,11 +4450,10 @@ FRONTEND_JS_TEMPLATE = r"""
                wait -- indistinguishable from a hang, which defeats the reason the span
                opens before the search instead of after it. */
             function rsxMirrorLabel(raw) {
-                if (!researchEl) return;
+                if (!researchItem) return;
                 const nl = raw.indexOf('\n');
                 const q = (nl === -1 ? raw : raw.substring(0, nl)).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
-                const sum = researchEl.querySelector('summary');
-                if (sum) sum.setAttribute('data-live-label', q ? ('Researching: ' + q) : 'Researching');
+                pillRelabel(researchItem, q ? ('Researching: ' + q) : 'Researching');
             }
 
             /* Close a research span: label it, and adopt the sources it carried.
@@ -4133,7 +4461,7 @@ FRONTEND_JS_TEMPLATE = r"""
                unterminated span without calling this, which is the right outcome --
                sources that never arrived must not be invented. */
             function finishResearch(raw) {
-                if (!researchEl) return;
+                if (!researchItem) return;
                 const nl = raw.indexOf('\n');
                 const query = (nl === -1 ? raw : raw.substring(0, nl)).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
                 let payload = null;
@@ -4181,28 +4509,20 @@ FRONTEND_JS_TEMPLATE = r"""
                     const hm = /^https?:\/\/([^/]+)/i.exec(row.u);
                     if (hm && hosts.indexOf(hm[1]) === -1) hosts.push(hm[1]);
                 }
-                if (researchBody) {
-                    researchBody.textContent = adopted
+                const rung = researchItem.querySelector('.sxng-thought-content');
+                if (rung) {
+                    rung.textContent = adopted
                         ? ('Added ' + adopted + ' source' + (adopted === 1 ? '' : 's')
                            + (hosts.length ? (': ' + hosts.join(', ')) : ''))
                         : 'No usable results';
                 }
-                const sum = researchEl.querySelector('summary');
-                /* Stamp the duration and clear the live class first, then write the
-                   label. The order is the fix: rendering is scheduled with
-                   requestAnimationFrame, so the stream-end sweep can reach this
-                   disclosure before this function does -- and endReasoning returns
-                   early once the live class is gone, which would otherwise leave the
-                   label at whatever the sweep last wrote. Writing the label last,
-                   unconditionally, is correct whichever of the two ran first, and
-                   data-final-label is set before the call so a later sweep repeats the
-                   same text rather than falling back to "Thoughts". */
-                endReasoning(researchEl);
-                if (sum) {
-                    const past = query ? ('Researched: ' + query) : 'Researched';
-                    sum.setAttribute('data-final-label', past);
-                    sum.setAttribute('data-live-label', past);
-                }
+                /* Close the rung rather than a card: the pill survives the action, and
+                   writing the label last, unconditionally, is correct whichever of the
+                   closer tag and the stream-end sweep ran first -- pillEnd is idempotent
+                   once the rung's live class is gone, so data-tl-final-label is what a
+                   later sweep repeats instead of falling back to "Thoughts". */
+                const past = query ? ('Researched: ' + query) : 'Researched';
+                pillEnd(researchItem, past);
             }
 
             /* The scanner. Every branch either removes a whole marker or leaves behind
@@ -4267,25 +4587,9 @@ FRONTEND_JS_TEMPLATE = r"""
                         researchRaw = '';
                         /* Built entirely with createElement + textContent, because a
                            model-chosen query and remote titles are both untrusted and
-                           this page has no CSP to fall back on. */
-                        researchEl = document.createElement('details');
-                        researchEl.className = 'sxng-reasoning sxng-reasoning-live';
-                        const rsxSummary = document.createElement('summary');
-                        rsxSummary.setAttribute('data-live-label', 'Researching');
-                        const rsxDot = document.createElement('span');
-                        rsxDot.className = 'sxng-thought-dot';
-                        rsxDot.setAttribute('aria-hidden', 'true');
-                        const rsxChev = document.createElement('span');
-                        rsxChev.className = 'sxng-thought-chev';
-                        rsxChev.setAttribute('aria-hidden', 'true');
-                        rsxSummary.appendChild(rsxDot);
-                        rsxSummary.appendChild(rsxChev);
-                        researchEl.appendChild(rsxSummary);
-                        researchBody = document.createElement('div');
-                        researchBody.className = 'sxng-thought-content';
-                        researchBody.dataset.thoughtStart = String(Date.now());
-                        researchEl.appendChild(researchBody);
-                        (cursor ? cursor.before(researchEl) : data.appendChild(researchEl));
+                           this page has no CSP to fall back on. The rung lives on the
+                           response's single pill rather than in a card of its own. */
+                        researchItem = pillBegin('search', 'Researching');
                         streamBuffer = streamBuffer.substring(rOpen + RSX_OPEN.length);
                         rsxMirrorLabel('');
                         continue;
@@ -4298,8 +4602,7 @@ FRONTEND_JS_TEMPLATE = r"""
                         researchRaw = '';
                         isResearching = false;
                         finishResearch(finished);
-                        researchEl = null;
-                        researchBody = null;
+                        researchItem = null;
                         continue;
                     }
 
@@ -4400,6 +4703,11 @@ FRONTEND_JS_TEMPLATE = r"""
             };
 
             const appendMdLine = (line) => {
+                /* Answer prose is on screen, so the actions are context now:
+                   close the rail over them. Called per line, so a reader who
+                   opens it mid-stream gets it closed again by the next line;
+                   after the stream it is theirs, and nothing re-collapses. */
+                pillCollapse();
                 /* An open fence eats everything verbatim until its closing line, so this
                    runs BEFORE the blank-line and table handling: a blank line inside a
                    snippet is content, not a block terminator, and a "| a | b |" line
@@ -4555,6 +4863,8 @@ FRONTEND_JS_TEMPLATE = r"""
             };
 
             const drawProvisional = (raw) => {
+                /* Prose is on screen even when it is still the preview. */
+                pillCollapse();
                 /* Never preview a half-typed table row: the only faithful preview is the
                    raw "| Daily | 20-80%" text, which then has to be torn down and replaced
                    by real cells -- raw pipes flashing on screen and an animated subtree
@@ -4791,40 +5101,14 @@ FRONTEND_JS_TEMPLATE = r"""
                                 collectedResponse += preTag;
                             }
                             isThinking = true;
-                            const details = document.createElement('details');
-                            details.className = 'sxng-reasoning sxng-reasoning-live';
-                            /* The header is built from elements, never from a markup
-                               string. This region is the one place the model's own text
-                               (its reasoning) is dropped straight into the answer, and
-                               the page ships no CSP header, so createElement +
-                               textContent here is the XSS boundary. */
-                            const thSummary = document.createElement('summary');
-                            thSummary.setAttribute('data-live-label', 'Thinking');
-                            /* The dot is live-only and the chevron is always present;
-                               both are empty elements, so neither contributes text for
-                               the "Copy answer" walker to collect. */
-                            const thDot = document.createElement('span');
-                            thDot.className = 'sxng-thought-dot';
-                            thDot.setAttribute('aria-hidden', 'true');
-                            const thChev = document.createElement('span');
-                            thChev.className = 'sxng-thought-chev';
-                            thChev.setAttribute('aria-hidden', 'true');
-                            thSummary.appendChild(thDot);
-                            thSummary.appendChild(thChev);
-                            /* Reasoning is a supplementary aside, so the disclosure starts
-                               closed -- the answer is the point, and an auto-opened wall
-                               of chain-of-thought pushed it off screen. */
-                            details.appendChild(thSummary);
-                            thoughtDiv = document.createElement('div');
-                            thoughtDiv.className = 'sxng-thought-content';
-                            /* Remember where we entered: the elapsed time is stamped once
-                               when reasoning closes, not polled -- a live-updating timer
-                               label would need an interval and would invite a stale
-                               read if the stream died mid-thought. */
-                            thoughtDiv.dataset.thoughtStart = String(Date.now());
-                            details.appendChild(thoughtDiv);
-                            (cursor ? cursor.before(details) : data.appendChild(details));
-                            
+                            /* One rung on the response's single action pill. The header
+                               title is written by pillBegin() as generated content on the
+                               pill's summary, so nothing here can put chrome text into
+                               "Copy answer"; the rung's own body is where the thought
+                               text accumulates. */
+                            thoughtItem = pillBegin('think', 'Thinking');
+                            thoughtDiv = thoughtItem.querySelector('.sxng-thought-content');
+
                             streamBuffer = streamBuffer.substring(openIdx + 7);
                         } else {
                             streamBuffer = streamBuffer.replace('</think>', '');
@@ -4834,7 +5118,10 @@ FRONTEND_JS_TEMPLATE = r"""
                             const thoughtText = streamBuffer.substring(0, closeIdx);
                             if (thoughtDiv) {
                                 thoughtDiv.textContent += thoughtText;
-                                endReasoning(thoughtDiv.parentElement);
+                                /* Close the rung, not a card: the pill stays until the
+                                   stream ends, and its title takes this rung's past-tense
+                                   label as the most recent action. */
+                                pillEnd(thoughtItem, 'Thoughts');
                             }
                             isThinking = false;
                             streamBuffer = streamBuffer.substring(closeIdx + 8);
@@ -4924,31 +5211,11 @@ FRONTEND_JS_TEMPLATE = r"""
 
                The live class is removed BEFORE the attribute is read back, so a
                re-entrant call can never double-stamp a duration. */
-            function endReasoning(detailsEl) {
-                if (!detailsEl || !detailsEl.classList) return;
-                if (!detailsEl.classList.contains('sxng-reasoning-live')) return;
-                detailsEl.classList.remove('sxng-reasoning-live');
-                const body = detailsEl.querySelector('.sxng-thought-content');
-                const sum = detailsEl.querySelector('summary');
-                const started = body && Number(body.dataset.thoughtStart);
-                if (started) {
-                    const secs = Math.max(1, Math.round((Date.now() - started) / 1000));
-                    /* The attribute MUST live on the summary, not the <details>:
-                       content: attr(...) resolves against the element the
-                       pseudo-element belongs to, so a summary::after can only ever
-                       read attributes off the summary itself. Set on the parent it
-                       simply renders nothing. */
-                    if (sum) sum.setAttribute('data-thought-duration', secs + 's');
-                    /* The start stamp is one-shot; keeping it would let a later call
-                       recompute a duration measured from long ago. */
-                    delete body.dataset.thoughtStart;
-                }
-                /* The label switches tense once reasoning is over. Both strings are
-                   generated content, so neither is ever copied. */
-                if (sum) sum.setAttribute('data-live-label', 'Thoughts');
-            }
+            /* endReasoning was the per-card version of what pillFinish/pillEnd do
+               per-rung. It went with the one-pill-per-response change; the sweep
+               that used to call it now calls pillFinish, which closes every rung
+               left live and then writes the header title. */
 
-            
             if (cursor) cursor.remove();
 
             // Markdown nodes are block elements holding child markup, so trimming has to
@@ -4982,6 +5249,9 @@ FRONTEND_JS_TEMPLATE = r"""
                 return;
             }
 
+            /* Idempotent, and ordered before the row reveal for the reason above. */
+            pillFinish();
+
             __INTERACTIVE_JS_COMPLETE__
 
             if (collectedResponse) {
@@ -5012,17 +5282,14 @@ FRONTEND_JS_TEMPLATE = r"""
         } finally {
             isStreaming = false;
             if (data && data.classList) data.classList.remove('sxng-busy');
-            /* Safety net for the live indicator. Three paths leave startStream: the
-               normal one, the "no response" early return, and the catch. The closer-tag
-               call stamps the duration accurately; this sweep guarantees that whatever
-               path the stream took, no disclosure is left pulsing on a finished answer.
-               Idempotent, so it is a no-op in the normal case. */
-            if (data && data.querySelectorAll) {
-                Array.prototype.forEach.call(
-                    data.querySelectorAll('.sxng-reasoning-live'),
-                    endReasoning
-                );
-            }
+            /* Safety net for the action pill. Three paths leave startStream: the normal
+               one, the "no response" early return, and the catch. The closer tokens close
+               their own rungs with accurate durations; this guarantees that whatever path
+               the stream took, the pill is closed out -- no rung left pulsing, the title
+               written even if the stream died mid-action, and a pill that never gained a
+               rung removed rather than left as an empty card. Idempotent, so it is a
+               no-op after the end-of-stream call. */
+            pillFinish();
             if (typeof restoreNativeAnswers === 'function') restoreNativeAnswers();
         }
     }
@@ -7426,6 +7693,14 @@ class SXNGPlugin(Plugin):
                                reads as a smudge instead of motion. */
                             --sxng-thought-shimmer: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.28);
                             --sxng-thought-accent: var(--color-result-link-font, #000bbb);
+                            /* Action timeline: the rail, the node ring, and the two muted greys the
+                               rungs read in. Derived from the same --color-base-font-rgb the card uses,
+                               so a theme that retints one retints the other; the dark blocks override
+                               each one explicitly, as every token here does. */
+                            --sxng-tl-rail: rgba(var(--color-base-font-rgb, 68, 68, 68), 0.14);
+                            --sxng-tl-node: var(--sxng-thought-meta, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5));
+                            --sxng-tl-font: var(--sxng-thought-label, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.72));
+                            --sxng-tl-meta: var(--sxng-thought-meta, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5));
                             /* Citation badge. Derives from the same --color-base-font-rgb
                                the rest of the card uses, so it tracks the theme's own ink
                                rather than inventing a grey that drifts in a custom theme. */
@@ -7497,6 +7772,12 @@ class SXNGPlugin(Plugin):
                             --sxng-thought-summary-hover: rgba(255, 255, 255, 0.055);
                             --sxng-thought-shimmer: #e8e8e8;
                             --sxng-thought-accent: #7aacff;
+                            /* Action timeline. Explicit hexes, never color-mix(): this has to render the
+                               same in a browser without color-mix support. */
+                            --sxng-tl-rail: #3d4048;
+                            --sxng-tl-node: #7d8089;
+                            --sxng-tl-font: #9ea0aa;
+                            --sxng-tl-meta: #7d8089;
                                 /* Explicit hexes, never color-mix(): this has to render the
                                    same in a browser without color-mix support. */
                                 --sxng-cite-bg: #2a2c33;
@@ -7567,6 +7848,12 @@ class SXNGPlugin(Plugin):
                                 --sxng-thought-summary-hover: rgba(255, 255, 255, 0.055);
                                 --sxng-thought-shimmer: #e8e8e8;
                                 --sxng-thought-accent: #7aacff;
+                                /* Action timeline. Explicit hexes, never color-mix(): this has to render the
+                                   same in a browser without color-mix support. */
+                                --sxng-tl-rail: #3d4048;
+                                --sxng-tl-node: #7d8089;
+                                --sxng-tl-font: #9ea0aa;
+                                --sxng-tl-meta: #7d8089;
                                     /* Explicit hexes, never color-mix(): this has to render the
                                        same in a browser without color-mix support. */
                                     --sxng-cite-bg: #2a2c33;

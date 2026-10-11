@@ -22,7 +22,7 @@ const filter = process.argv[2] || '';
    browser suites afterwards tell you whether it is visible to a user. */
 const SUITES = [
     'mdinline', 'mdcoverage', 'sec', 'gaps', 'regress',
-    'thought', 'copy', 'fuzzcopy', 'restore', 'scroll',
+    'thought', 'timeline', 'copy', 'fuzzcopy', 'restore', 'scroll',
     'stream', 'churn', 'cachee2e', 'cite', 'citecache', 'research',
     'actions', 'useredit',
 ];

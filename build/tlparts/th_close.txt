@@ -1,0 +1,8 @@
+                            if (thoughtDiv) {
+                                thoughtDiv.textContent += thoughtText;
+                                /* Close the rung, not a card: the pill stays until the
+                                   stream ends, and its title takes this rung's past-tense
+                                   label as the most recent action. */
+                                pillEnd(thoughtItem, 'Thoughts');
+                            }
+                            isThinking = false;

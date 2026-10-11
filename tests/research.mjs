@@ -239,6 +239,36 @@ const snapshot = () => {
         }),
         badges: Array.from(d.querySelectorAll('.sxng-cite')).map(n => n.className),
         cursor: !!d.querySelector('.sxng-cursor'),
+        /* The actions now live as rungs inside the response's one pill rather than
+           as one card each, so a suite that wants "what did the model do" has to
+           read the rail, not the cards. */
+        rungs: Array.from(d.querySelectorAll('.sxng-tl-item')).map(i => {
+            const lab = i.querySelector('.sxng-tl-label');
+            const meta = i.querySelector('.sxng-tl-meta');
+            const body = i.querySelector('.sxng-thought-content');
+            return {
+                kind: i.getAttribute('data-tl-kind'),
+                label: lab ? lab.textContent : null,
+                meta: meta ? meta.textContent : null,
+                body: body ? body.textContent : null,
+                live: i.classList.contains('sxng-tl-item-live'),
+                injected: !!i.querySelector('img,iframe,svg,script,object,video,audio,[src],[href],[onerror]'),
+            };
+        }),
+        pill: (() => {
+            const p = d.querySelector('details.sxng-reasoning');
+            if (!p) return null;
+            const sum = p.querySelector('summary');
+            return {
+                cls: p.className,
+                title: sum ? sum.getAttribute('data-live-label') : null,
+                duration: sum ? sum.getAttribute('data-thought-duration') : null,
+                open: p.hasAttribute('open'),
+                /* Generated content is invisible to the copy walker, so the summary
+                   must never hold text nodes. */
+                summaryText: sum ? sum.textContent : null,
+            };
+        })(),
     };
 };
 
@@ -423,10 +453,23 @@ const snapshot = () => {
     ];
     const { page, errors, browser } = await load(serve({ chunks }), settled);
     const r = await page.evaluate(snapshot);
-    ok(r.reasoningCount === 2, 'both disclosures rendered', String(r.reasoningCount));
-    const labels = r.blocks.map(b => b.label || '');
-    ok(labels.some(l => /Thoughts|Thinking/.test(l)), 'thinking disclosure labelled as such', JSON.stringify(labels));
-    ok(labels.some(l => /Researched:|Researching:/.test(l)), 'research disclosure keeps its own label', JSON.stringify(labels));
+    /* Two actions, ONE pill. The old shape -- one card per action -- is exactly
+       what the pill replaced, so this is the suite's load-bearing assertion: the
+       two machines still have to coexist, and now they have to coexist inside one
+       container without one adopting the other's rung. */
+    ok(r.reasoningCount === 1, 'both actions collapsed into one pill', String(r.reasoningCount));
+    ok(r.rungs.length === 2, 'both actions became rungs', JSON.stringify(r.rungs.map(x => x.kind)));
+    const kinds = r.rungs.map(x => x.kind);
+    ok(kinds.join(',') === 'think,search', 'rungs keep their kind and order', kinds.join(','));
+    const labels = r.rungs.map(x => x.label || '');
+    ok(labels.some(l => /Thoughts|Thinking/.test(l)), 'thinking rung labelled as such', JSON.stringify(labels));
+    ok(labels.some(l => /Researched:|Researching:/.test(l)), 'research rung keeps its own label', JSON.stringify(labels));
+    /* Two actions means the header reports the total rather than either action. */
+    ok(/Two actions completed in \d+s/.test((r.pill || {}).title || ''),
+        'pill title aggregates the two actions', (r.pill || {}).title);
+    ok((r.pill || {}).summaryText === '', 'pill summary holds no text nodes (title is generated)',
+        JSON.stringify((r.pill || {}).summaryText));
+    ok((r.pill || {}).open === false, 'the rail collapses once the answer is on screen');
     ok(r.text.includes('Answer.') && r.text.includes('done'), 'answer prose intact', r.text.slice(0, 80));
     ok(!r.text.includes('weighing the options'), 'reasoning text stays out of the answer body');
     ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));

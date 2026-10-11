@@ -1,0 +1,6 @@
+            let isThinking = false, thoughtDiv = null, thoughtItem = null;
+            /* The response's single action pill: `el`/`body` are the card and its rail
+               (both created with the first rung, by pillEnsure), `count` drives the
+               header title, and the two stamps bound the total that title reports.
+               The header comment above the pill functions describes the model. */
+            const tl = { el: null, body: null, count: 0, firstStart: 0, lastEnd: 0, done: false };

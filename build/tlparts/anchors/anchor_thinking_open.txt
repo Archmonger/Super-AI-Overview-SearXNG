@@ -1,0 +1,36 @@
+                            isThinking = true;
+                            const details = document.createElement('details');
+                            details.className = 'sxng-reasoning sxng-reasoning-live';
+                            /* The header is built from elements, never from a markup
+                               string. This region is the one place the model's own text
+                               (its reasoning) is dropped straight into the answer, and
+                               the page ships no CSP header, so createElement +
+                               textContent here is the XSS boundary. */
+                            const thSummary = document.createElement('summary');
+                            thSummary.setAttribute('data-live-label', 'Thinking');
+                            /* The dot is live-only and the chevron is always present;
+                               both are empty elements, so neither contributes text for
+                               the "Copy answer" walker to collect. */
+                            const thDot = document.createElement('span');
+                            thDot.className = 'sxng-thought-dot';
+                            thDot.setAttribute('aria-hidden', 'true');
+                            const thChev = document.createElement('span');
+                            thChev.className = 'sxng-thought-chev';
+                            thChev.setAttribute('aria-hidden', 'true');
+                            thSummary.appendChild(thDot);
+                            thSummary.appendChild(thChev);
+                            /* Reasoning is a supplementary aside, so the disclosure starts
+                               closed -- the answer is the point, and an auto-opened wall
+                               of chain-of-thought pushed it off screen. */
+                            details.appendChild(thSummary);
+                            thoughtDiv = document.createElement('div');
+                            thoughtDiv.className = 'sxng-thought-content';
+                            /* Remember where we entered: the elapsed time is stamped once
+                               when reasoning closes, not polled -- a live-updating timer
+                               label would need an interval and would invite a stale
+                               read if the stream died mid-thought. */
+                            thoughtDiv.dataset.thoughtStart = String(Date.now());
+                            details.appendChild(thoughtDiv);
+                            (cursor ? cursor.before(details) : data.appendChild(details));
+                            
+                            streamBuffer = streamBuffer.substring(openIdx + 7);

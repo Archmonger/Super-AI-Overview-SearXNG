@@ -136,14 +136,20 @@ console.log('\n--- source: palette tokens in all three theme blocks ---');
 console.log('\n--- source: build path is innerHTML-free and state is bounded ---');
 {
     ok(!/\.innerHTML\s*=\s*['"]<summary/.test(SRC), 'no markup string for the summary');
-    ok(/function endReasoning\(detailsEl\)/.test(SRC), 'endReasoning helper defined');
-    ok(/classList\.contains\('sxng-reasoning-live'\)\) return;/.test(SRC),
-        'endReasoning is idempotent (guards on the live class)');
-    ok(/delete body\.dataset\.thoughtStart/.test(SRC), 'start stamp is consumed once');
-    /* The per-chunk branch must NOT close the disclosure: it runs on every chunk
-       boundary while reasoning is open. */
+    /* The per-card closer became a per-rung one when the disclosures collapsed into
+       one pill per response, and the same three invariants are what keep it honest:
+       it exists, it is guarded so the two callers cannot double-close, and it
+       consumes its start stamp. */
+    ok(/function tlCloseItem\(item, finalLabel, quiet\)/.test(SRC), 'rung closer defined');
+    ok(/contains\('sxng-tl-item-live'\)\) return false/.test(SRC),
+        'rung closer is idempotent (guards on the rung live class)');
+    ok(/delete item\.dataset\.tlStart/.test(SRC), 'start stamp is consumed once');
+    ok(!/function endReasoning/.test(SRC),
+        'the per-card closer is gone, so nothing can close a rung by closing the pill');
+    /* The per-chunk branch must NOT close the rung: it runs on every chunk boundary
+       while reasoning is open. */
     const perChunk = SRC.slice(SRC.indexOf('if (isThinking && thoughtDiv) {'));
-    ok(!/endReasoning/.test(perChunk.slice(0, 400)),
+    ok(!/pillEnd|tlCloseItem|pillFinish/.test(perChunk.slice(0, 400)),
         'mid-stream chunk flush does not end the live state prematurely');
 }
 

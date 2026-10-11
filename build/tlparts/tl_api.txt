@@ -1,0 +1,228 @@
+            /* ---- one action pill per response ------------------------------
+               Every action the model takes -- a reasoning block, a self-directed
+               web search -- used to draw its own disclosure, so a four-step answer
+               stacked four cards above the prose and pushed it off screen. One pill
+               now owns them all: its title is the CURRENT action's status
+               (Thinking -> Thoughts -> Researching: q -> ...), and when the stream
+               ends it becomes "Four actions completed in 12s", or the single
+               action's own title when only one ran.
+
+               The timeline is open while an action runs and collapses as soon as
+               answer prose appears (pillCollapse) -- those two states are the whole
+               interaction model, and no user state is fought over.
+
+               Creation is coupled to the first rung (pillEnsure is called only from
+               pillBegin), which is what guarantees a response with no actions draws
+               no pill: there is no moment in which an empty card exists. Each turn
+               runs its own startStream(), so a follow-up gets a fresh pill rather
+               than appending to the previous answer's. */
+
+            /* Seconds to "12s" or "1m 5s". One formatter for the per-rung duration and
+               the aggregate title, so the two can never disagree about the shape of a
+               duration; spelled rather than toFixed'd because the title is prose. */
+            function tlDur(secs) {
+                const s = Math.max(1, Math.round(secs));
+                if (s < 60) return s + 's';
+                return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+            }
+
+            /* The aggregate title's count, spelled out through five: "Four actions
+               completed in 12s" reads as prose, and past five digits stop being
+               shorter than the word. */
+            function tlCount(n) {
+                const words = ['No', 'One', 'Two', 'Three', 'Four', 'Five'];
+                return n < words.length ? words[n] : String(n);
+            }
+
+            /* The pill, built once per response. Elements only, never a markup
+               string: rung labels carry a query the model chose and rung bodies carry
+               remote titles and chain-of-thought, and the page ships no CSP header, so
+               createElement + textContent is the XSS boundary.
+
+               It hangs off the cursor, which is where this response's own nodes land:
+               an answer that acts before it speaks gets the pill above its prose, and
+               the rare stream that thinks mid-answer gets it wherever the first action
+               happened. It is deliberately NOT pinned to the top of the container -- on
+               a follow-up turn the container still holds the previous answer, and a pill
+               above that would attribute these actions to it. */
+            function pillEnsure() {
+                if (tl.el) return tl.el;
+                /* Only .sxng-reasoning + the live class: the card rule already owns
+                   the surface, and a second class nothing styles is a class someone
+                   later has to discover is dead. */
+                const details = document.createElement('details');
+                details.className = 'sxng-reasoning sxng-reasoning-live';
+                const sum = document.createElement('summary');
+                /* The header label and its elapsed time are CSS-generated
+                   (content: attr(...)) so "Copy answer" cannot paste either; the dot
+                   and chevron are empty elements for the same reason. */
+                sum.setAttribute('data-live-label', '');
+                const dot = document.createElement('span');
+                dot.className = 'sxng-thought-dot';
+                dot.setAttribute('aria-hidden', 'true');
+                const chev = document.createElement('span');
+                chev.className = 'sxng-thought-chev';
+                chev.setAttribute('aria-hidden', 'true');
+                sum.appendChild(dot);
+                sum.appendChild(chev);
+                details.appendChild(sum);
+                const body = document.createElement('div');
+                body.className = 'sxng-tl-body';
+                details.appendChild(body);
+                (cursor ? cursor.before(details) : data.appendChild(details));
+                tl.el = details;
+                tl.body = body;
+                return details;
+            }
+
+            /* Write the pill's title. `live` keeps the sheen on while an action runs;
+               asked to clear it, it does so only once no rung is live, so the sheen
+               stops the moment the last action closes rather than waiting for the whole
+               answer to stream. */
+            function pillTitle(label, live) {
+                if (!tl.el) return;
+                const sum = tl.el.querySelector('summary');
+                if (sum) sum.setAttribute('data-live-label', label || '');
+                if (live) { tl.el.classList.add('sxng-reasoning-live'); return; }
+                if (!tl.body || !tl.body.querySelector('.sxng-tl-item-live')) {
+                    tl.el.classList.remove('sxng-reasoning-live');
+                }
+            }
+
+            /* Close one rung: past-tense label, its own elapsed time, and the final
+               label remembered for whoever closes it next. `quiet` suppresses the title
+               write, which is what the end-of-stream sweep wants -- it closes whatever
+               the closer tokens missed without overwriting the aggregate title
+               pillFinish has already chosen. Returns whether it did anything, so the
+               two callers can share the guard instead of each remembering it. */
+            function tlCloseItem(item, finalLabel, quiet) {
+                if (!item || !item.classList || !item.classList.contains('sxng-tl-item-live')) return false;
+                item.classList.remove('sxng-tl-item-live');
+                const lab = item.querySelector('.sxng-tl-label');
+                const text = finalLabel || (lab ? lab.textContent : '');
+                if (lab && finalLabel) lab.textContent = finalLabel;
+                const meta = item.querySelector('.sxng-tl-meta');
+                const started = Number(item.dataset.tlStart);
+                if (meta && started && !meta.textContent) {
+                    meta.textContent = tlDur((Date.now() - started) / 1000);
+                }
+                if (item.dataset.tlStart) delete item.dataset.tlStart;
+                if (text) item.setAttribute('data-tl-final-label', text);
+                tl.lastEnd = Date.now();
+                if (!quiet) pillTitle(text, false);
+                return true;
+            }
+
+            /* Open a rung. Returns the item; its .sxng-thought-content is where the
+               owning machine puts the action's own text. Only ever called from the two
+               stream scanners, which have both drained their queue by the time
+               pillFinish runs -- `done` is one-shot precisely because nothing can open
+               a rung after the close, and an assertion-free guard for a case that
+               cannot happen would only hide it if that ever stopped being true. */
+            function pillBegin(kind, label) {
+                pillEnsure();
+                if (!tl.count) tl.firstStart = Date.now();
+                const item = document.createElement('div');
+                item.className = 'sxng-tl-item sxng-tl-item-live';
+                item.dataset.tlKind = kind;
+                item.dataset.tlStart = String(Date.now());
+                const node = document.createElement('span');
+                node.className = 'sxng-tl-node';
+                node.setAttribute('aria-hidden', 'true');
+                const head = document.createElement('div');
+                head.className = 'sxng-tl-head';
+                const lab = document.createElement('span');
+                lab.className = 'sxng-tl-label';
+                lab.textContent = label;
+                const meta = document.createElement('span');
+                meta.className = 'sxng-tl-meta';
+                meta.setAttribute('aria-hidden', 'true');
+                head.appendChild(lab);
+                head.appendChild(meta);
+                const body = document.createElement('div');
+                body.className = 'sxng-thought-content';
+                item.appendChild(node);
+                item.appendChild(head);
+                item.appendChild(body);
+                tl.body.appendChild(item);
+                tl.count++;
+                /* An action in progress is worth watching, so the rail opens for it;
+                   the first line of the answer closes it again. */
+                tl.el.setAttribute('open', '');
+                pillTitle(label, true);
+                return item;
+            }
+
+            /* Update a live rung's label -- the search query arriving while the
+               instance searches -- and mirror it into the pill title, which always
+               shows the current action. */
+            function pillRelabel(item, label) {
+                if (!item) return;
+                const lab = item.querySelector('.sxng-tl-label');
+                if (lab) lab.textContent = label;
+                if (item.classList.contains('sxng-tl-item-live')) pillTitle(label, true);
+            }
+
+            /* Close a rung from its own machine. Idempotent, because the closer token
+               and the end-of-stream sweep can both reach the same rung. */
+            function pillEnd(item, finalLabel) {
+                tlCloseItem(item, finalLabel, false);
+            }
+
+            /* Collapse the rail once the answer is on screen: the actions are context,
+               the answer is the point, and leaving the rail open pushed the prose below
+               the fold on exactly the long answers that needed it most. Cheap enough to
+               call from every render path. */
+            function pillCollapse() {
+                if (tl.el && tl.el.hasAttribute('open')) tl.el.removeAttribute('open');
+            }
+
+            /* Close the pill out. One action leaves its own title on the header -- a
+               count of one is noise -- with the elapsed time at the right, which is how
+               a lone reasoning block read before the timeline existed. More than one
+               spells the total into the title, and the per-rung durations stay on the
+               rungs, so the header never repeats a number twice. */
+            function pillFinish() {
+                if (!tl.el || tl.done) return;
+                tl.done = true;
+                /* Anything the closer tokens missed closes quietly first, so the title
+                   describes every rung that exists -- including a rung abandoned by a
+                   stream that died mid-search. */
+                if (tl.body) {
+                    Array.prototype.forEach.call(
+                        tl.body.querySelectorAll('.sxng-tl-item-live'),
+                        function (item) {
+                            /* An abandoned action gets the truth in past tense. Naming a
+                               search "Thoughts" -- which is what the old per-card sweep
+                               did to any live disclosure -- tells the reader a reasoning
+                               block ran when none did, and hides that the search never
+                               came back. */
+                            tlCloseItem(item,
+                                item.getAttribute('data-tl-kind') === 'search' ? 'Search interrupted' : 'Thoughts',
+                                true);
+                        }
+                    );
+                }
+                const secs = ((tl.lastEnd || Date.now()) - tl.firstStart) / 1000;
+                tl.el.classList.remove('sxng-reasoning-live');
+                tl.el.removeAttribute('open');
+                const sum = tl.el.querySelector('summary');
+                if (!sum) return;
+                if (tl.count === 1) {
+                    const only = tl.body.querySelector('.sxng-tl-item');
+                    const lab = only && only.querySelector('.sxng-tl-label');
+                    const text = (only && only.getAttribute('data-tl-final-label'))
+                        || (lab && lab.textContent) || 'Actions';
+                    const meta = only && only.querySelector('.sxng-tl-meta');
+                    /* The header carries the elapsed time, so the rung must not carry it
+                       too: with one action the two are the same measurement, and two
+                       copies of a number are two chances to disagree. */
+                    const stamp = (meta && meta.textContent) || tlDur(secs);
+                    if (meta) meta.textContent = '';
+                    sum.setAttribute('data-live-label', text);
+                    sum.setAttribute('data-thought-duration', stamp);
+                    return;
+                }
+                sum.setAttribute('data-live-label', tlCount(tl.count) + ' actions completed in ' + tlDur(secs));
+                sum.setAttribute('data-thought-duration', '');
+            }

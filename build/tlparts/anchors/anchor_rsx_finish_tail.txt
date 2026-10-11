@@ -1,0 +1,17 @@
+                const sum = researchEl.querySelector('summary');
+                /* Stamp the duration and clear the live class first, then write the
+                   label. The order is the fix: rendering is scheduled with
+                   requestAnimationFrame, so the stream-end sweep can reach this
+                   disclosure before this function does -- and endReasoning returns
+                   early once the live class is gone, which would otherwise leave the
+                   label at whatever the sweep last wrote. Writing the label last,
+                   unconditionally, is correct whichever of the two ran first, and
+                   data-final-label is set before the call so a later sweep repeats the
+                   same text rather than falling back to "Thoughts". */
+                endReasoning(researchEl);
+                if (sum) {
+                    const past = query ? ('Researched: ' + query) : 'Researched';
+                    sum.setAttribute('data-final-label', past);
+                    sum.setAttribute('data-live-label', past);
+                }
+            }

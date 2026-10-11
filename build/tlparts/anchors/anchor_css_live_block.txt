@@ -1,0 +1,118 @@
+                        .sxng-reasoning-live summary { color: var(--sxng-thought-label); }
+                        .sxng-reasoning-live summary::before {
+                            background-image: linear-gradient(
+                                90deg,
+                                var(--sxng-thought-label) 0%,
+                                var(--sxng-thought-shimmer) 45%,
+                                var(--sxng-thought-label) 90%
+                            );
+                            background-size: 220% 100%;
+                            /* repeat, not no-repeat -- this line is the whole fix. The
+                               label is painted by clipping a gradient to the glyphs with
+                               a transparent fill, so where there is no background there
+                               is also no text: an unpainted stretch is invisible, not
+                               merely dim. With no-repeat the layer can leave the element,
+                               and at these offsets roughly a third of the label lost its
+                               background at both ends of the cycle -- the reported "text
+                               cuts out". Tiling removes the failure mode outright: the
+                               element stays covered at every position, so no offset can
+                               blank the label. Measured: painted coverage went from 0.66
+                               of peak at the extremes to flat across the cycle. */
+                            background-repeat: repeat;
+                            -webkit-background-clip: text; background-clip: text;
+                            -webkit-text-fill-color: transparent; color: transparent;
+                            /* linear, not ease-in-out: the animation loops, so easing
+                               brings the band to a full stop at each boundary and reads
+                               as a hitch every 1.7s. A steady sweep is the sheen. */
+                            animation: sxng-thought-shimmer 1.7s linear infinite;
+                        }
+                        /* The two offsets are arithmetic, not taste. With
+                           background-repeat: repeat the layer has period
+                           background-size (2.2 label widths), and a percentage p
+                           offsets it by p * (1 - 2.2). A looping animation is only
+                           continuous when its total travel is a whole number of
+                           periods -- here exactly one, so 150% and -33.333% give
+                           |183.333| * 1.2 = 2.2 widths exactly.
+                           The previous 130%/-30% travelled 1.92 widths: the pattern
+                           restarted short of a full tile, so the sheen jumped back by
+                           0.28 of the label once per cycle. Measured as a step 2.15x
+                           larger than an ordinary frame; these measure 1.0x. */
+                        @keyframes sxng-thought-shimmer {
+                            0% { background-position: 150% 0; }
+                            100% { background-position: -33.333333% 0; }
+                        }
+                        /* Elapsed time: right-aligned, muted, and only ever present after
+                           reasoning closes -- mid-reasoning there is nothing honest to
+                           show. tabular-nums stops the digits jittering. */
+                        .sxng-reasoning summary::after {
+                            content: attr(data-thought-duration);
+                            flex: 0 0 auto; margin-inline-start: auto;
+                            font-weight: 500; font-size: 0.92em;
+                            font-variant-numeric: tabular-nums;
+                            letter-spacing: 0;
+                            color: var(--sxng-thought-meta, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5));
+                        }
+                        /* Live dot sits at the head of the row, so nothing shifts when
+                           reasoning ends and the chevron takes its place. */
+                        .sxng-reasoning-live summary .sxng-thought-dot {
+                            flex: 0 0 auto;
+                            width: 0.42rem; height: 0.42rem;
+                            border-radius: 50%;
+                            background: var(--sxng-thought-accent, var(--color-result-link-font, #000bbb));
+                            animation: sxng-thought-pulse 1.25s ease-in-out infinite;
+                        }
+                        @keyframes sxng-thought-pulse {
+                            0%, 100% { opacity: 0.28; transform: scale(0.72); }
+                            50% { opacity: 1; transform: scale(1); }
+                        }
+                        /* Chevron drawn with borders, not an inline <svg>, so building
+                           the disclosure still needs no markup string to assign. */
+                        .sxng-thought-chev {
+                            flex: 0 0 auto;
+                            width: 0.38rem; height: 0.38rem;
+                            border-right: 1.6px solid currentColor;
+                            border-bottom: 1.6px solid currentColor;
+                            transform: rotate(45deg);
+                            opacity: 0.55;
+                            transition: transform 0.2s ease, opacity 0.2s ease;
+                        }
+                        /* Closed: chevron points right. Open: it unfolds to point down. */
+                        .sxng-reasoning:not([open]) summary .sxng-thought-chev { transform: rotate(-45deg); }
+                        .sxng-reasoning[open] summary {
+                            display: flex;
+                            border-bottom: 1px solid var(--sxng-thought-divider, var(--sxng-hairline, #ddd));
+                        }
+                        .sxng-reasoning[open] summary .sxng-thought-chev {
+                            transform: rotate(45deg);
+                            opacity: 0.8;
+                        }
+                        .sxng-reasoning:hover summary .sxng-thought-chev { opacity: 0.9; }
+                        .sxng-thought-content {
+                            /* padding, not margin: the body text then never sits under a
+                               rounded corner, and the open state has a real surface. */
+                            padding: 0.55rem 0.7rem 0.7rem;
+                            white-space: pre-wrap;
+                            overflow-wrap: anywhere;
+                            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                            font-size: 0.92em; line-height: 1.6;
+                            color: var(--sxng-thought-font);
+                            animation: sxng-fade-in 0.25s ease-out;
+                        }
+                        @media (prefers-reduced-motion: reduce) {
+                            .sxng-reasoning-live summary::before,
+                            .sxng-reasoning-live summary .sxng-thought-dot,
+                            .sxng-thought-content {
+                                animation: none;
+                            }
+                            /* The sheen exists only as a clipped gradient with a
+                               transparent fill; killing the animation without restoring
+                               a colour would leave the label invisible. */
+                            .sxng-reasoning-live summary::before {
+                                -webkit-text-fill-color: var(--sxng-thought-label);
+                                color: var(--sxng-thought-label);
+                                background-image: none;
+                            }
+                            .sxng-reasoning-live summary .sxng-thought-dot { opacity: 0.75; }
+                            .sxng-reasoning summary,
+                            .sxng-thought-chev { transition: none; }
+                        }

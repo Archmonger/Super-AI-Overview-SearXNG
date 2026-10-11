@@ -194,11 +194,14 @@ budget; the loop lives inside the response generator, and a stream is served fro
 one of a handful of blocking threads, so a model that will not stop searching holds
 a worker for the whole visit.
 
-What the visitor sees is a disclosure that reads **`Researching: <query>`** while
-the search runs and **`Researched: <query>`** when sources land, listing the hosts
-it added. It reuses the thinking region's markup on purpose: that class is already
-excluded from the copy walker and from what is stored in conversation history, so
-research furniture cannot leak into either.
+What the visitor sees is a rung on the answer's single action pill, reading
+**`Researching: <query>`** while the search runs and **`Researched: <query>`** when
+sources land, listing the hosts it added. The search and the model's reasoning share
+one pill rather than each drawing a disclosure of their own; the README's "What the
+action pill shows" covers the title lifecycle and the open/collapse rule. The search
+rung reuses the reasoning card's markup on purpose: that class is already excluded
+from the copy walker and from what is stored in conversation history, so research
+furniture cannot leak into either.
 
 SearXNG's own limiter and the upstream engines' rate limits apply to these searches
 exactly as they do to page views. A burst of self-searches can therefore get an

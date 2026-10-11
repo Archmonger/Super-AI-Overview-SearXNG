@@ -1,0 +1,10 @@
+                            isThinking = true;
+                            /* One rung on the response's single action pill. The header
+                               title is written by pillBegin() as generated content on the
+                               pill's summary, so nothing here can put chrome text into
+                               "Copy answer"; the rung's own body is where the thought
+                               text accumulates. */
+                            thoughtItem = pillBegin('think', 'Thinking');
+                            thoughtDiv = thoughtItem.querySelector('.sxng-thought-content');
+
+                            streamBuffer = streamBuffer.substring(openIdx + 7);

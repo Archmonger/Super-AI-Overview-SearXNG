@@ -1,0 +1,5 @@
+                if (researchBody) {
+                    researchBody.textContent = adopted
+                        ? ('Added ' + adopted + ' source' + (adopted === 1 ? '' : 's')
+                           + (hosts.length ? (': ' + hosts.join(', ')) : ''))
+                        : 'No usable results';

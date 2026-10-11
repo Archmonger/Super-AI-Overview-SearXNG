@@ -1,0 +1,2 @@
+            function finishResearch(raw) {
+                if (!researchItem) return;

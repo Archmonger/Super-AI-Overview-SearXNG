@@ -1,0 +1,6 @@
+            function rsxMirrorLabel(raw) {
+                if (!researchItem) return;
+                const nl = raw.indexOf('\n');
+                const q = (nl === -1 ? raw : raw.substring(0, nl)).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
+                pillRelabel(researchItem, q ? ('Researching: ' + q) : 'Researching');
+            }

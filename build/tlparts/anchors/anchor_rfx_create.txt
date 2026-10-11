@@ -1,0 +1,25 @@
+                        isResearching = true;
+                        researchRaw = '';
+                        /* Built entirely with createElement + textContent, because a
+                           model-chosen query and remote titles are both untrusted and
+                           this page has no CSP to fall back on. */
+                        researchEl = document.createElement('details');
+                        researchEl.className = 'sxng-reasoning sxng-reasoning-live';
+                        const rsxSummary = document.createElement('summary');
+                        rsxSummary.setAttribute('data-live-label', 'Researching');
+                        const rsxDot = document.createElement('span');
+                        rsxDot.className = 'sxng-thought-dot';
+                        rsxDot.setAttribute('aria-hidden', 'true');
+                        const rsxChev = document.createElement('span');
+                        rsxChev.className = 'sxng-thought-chev';
+                        rsxChev.setAttribute('aria-hidden', 'true');
+                        rsxSummary.appendChild(rsxDot);
+                        rsxSummary.appendChild(rsxChev);
+                        researchEl.appendChild(rsxSummary);
+                        researchBody = document.createElement('div');
+                        researchBody.className = 'sxng-thought-content';
+                        researchBody.dataset.thoughtStart = String(Date.now());
+                        researchEl.appendChild(researchBody);
+                        (cursor ? cursor.before(researchEl) : data.appendChild(researchEl));
+                        streamBuffer = streamBuffer.substring(rOpen + RSX_OPEN.length);
+                        rsxMirrorLabel('');

@@ -3,9 +3,10 @@
 A single-file SearXNG plugin that renders an AI answer card on search results: a
 streamed answer from an OpenAI-compatible endpoint, a self-contained markdown
 renderer, citation pills that collapse `[1][5]` into a leading favicon, the
-source's domain and a `+N` count, a server-side answer cache, a collapsible
-reasoning region, and an optional tool loop that lets the model search the
-instance itself when the page's results fall short.
+source's domain and a `+N` count, a server-side answer cache, one action pill per
+answer that folds the model's reasoning and self-directed searches into a single
+timeline, and an optional tool loop that lets the model search the instance itself
+when the page's results fall short.
 
 The plugin is one Python file with no dependencies beyond SearXNG itself. Drop it
 in, point two environment variables at your gateway, and it registers its own
@@ -96,10 +97,33 @@ Citation numbering continues across rounds, so a fetched source becomes `[12]`
 rather than a second `[3]`, and URLs the page already cites are excluded from the
 results.
 
-While it works, the card shows a disclosure reading `Researching: <query>`, which
+While it works, the card shows a rung reading `Researching: <query>`, which
 becomes `Researched: <query>` with the added hosts once sources arrive. The span
 opens *before* the search, not after: a spinner that does not say what it is
 looking for is indistinguishable from a hang.
+
+### What the action pill shows
+
+Every action one answer takes -- each reasoning block, each self-directed search --
+is a rung on ONE pill above that answer, not a card of its own. Four actions used to
+stack four disclosures and push the prose below the fold; they now occupy one line.
+
+The header is the current action's status, so a stream reads `Thinking` ->
+`Thoughts` -> `Researching: <query>` -> ... and finishes as `Four actions completed
+in 12s`. One action leaves its own title there instead (`Thoughts`, with the elapsed
+time at the right) because a count of one is noise. Counts are spelled through five
+and numeric after that, which keeps the title prose rather than a counter.
+
+The rail is open while an action runs -- the point is to watch it work -- and closes
+when the answer's first line appears. Expanding it shows one node per action, its
+own label and duration, and its body: the chain of thought for a reasoning rung, the
+adopted hosts for a search. An action a stream abandoned mid-flight closes as
+`Search interrupted` rather than inheriting `Thoughts`, which would report a
+reasoning block that never ran and hide a search that never returned.
+
+Like the code card's language label, the header's title and elapsed time are CSS
+generated content, and the whole pill is skipped by the copy walker, so none of it
+can be pasted with the answer.
 
 Native tool calling is required and verified, not assumed. A probe asks the
 endpoint to make a call and only counts a real `tool_calls` array as support;
@@ -178,7 +202,7 @@ and the list of harness traps that each produced a false green once live in
 
 ```bash
 node tools/build.mjs --verify   # the artifact matches a rebuild
-npm install && npm run test     # 18 deterministic suites
+npm install && npm run test     # 19 deterministic suites
 ```
 
 ## Limitations

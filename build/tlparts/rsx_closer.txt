@@ -1,0 +1,4 @@
+                        isResearching = false;
+                        finishResearch(finished);
+                        researchItem = null;
+                        continue;

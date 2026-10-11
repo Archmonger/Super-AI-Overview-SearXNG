@@ -1,0 +1,11 @@
+        } finally {
+            isStreaming = false;
+            if (data && data.classList) data.classList.remove('sxng-busy');
+            /* Safety net for the action pill. Three paths leave startStream: the normal
+               one, the "no response" early return, and the catch. The closer tokens close
+               their own rungs with accurate durations; this guarantees that whatever path
+               the stream took, the pill is closed out -- no rung left pulsing, the title
+               written even if the stream died mid-action, and a pill that never gained a
+               rung removed rather than left as an empty card. Idempotent, so it is a
+               no-op after the end-of-stream call. */
+            pillFinish();

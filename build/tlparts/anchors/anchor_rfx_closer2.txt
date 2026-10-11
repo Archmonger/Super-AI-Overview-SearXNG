@@ -1,0 +1,5 @@
+                        isResearching = false;
+                        finishResearch(finished);
+                        researchEl = null;
+                        researchBody = null;
+                        continue;
