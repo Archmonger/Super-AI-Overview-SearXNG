@@ -80,8 +80,7 @@ SYSTEM_PROMPT = (
         "omitted from the first section. These proceeding sections are only generated if additional "
         "facts/details/information exist that can adjust/augment/improve/increase the reader's understanding; "
         "you can omit these sections if the first paragraph was completely sufficient at answering the user's "
-        "query. A markdown horizontal line `---` is used to separate the first section from the additional "
-        "section(s). Each additional section shall have a markdown formatted header and markdown formatted "
+        "query. Each additional section shall have a markdown formatted header and markdown formatted "
         "content. Cite one claim with one bracketed list: write `[3, 7]`, never `[3], [7]` and never `[3] [7]`. "
         "One bracket is the canonical form -- it survives copy-and-paste and a follow-up turn intact, and it "
         "still reads as one citation anywhere the page cannot merge markers for you. One claim, one bracket. "
@@ -876,10 +875,20 @@ CITATION_HELPER_JS = r'''
                         function renderMarkdown(text, urlList) {
                             const frag = document.createDocumentFragment();
                             const lines = String(text).replace(/\r\n/g, '\n').split('\n');
-                            /* The new prompt uses "---" as the section separator, but that
-                               also matches a bullet marker ("- - -"), so a paragraph's
-                               continuation loop used to swallow it and the separator never
-                               became an <hr>. Every block branch must test this first. */
+                            /* A "---" line is ALSO a bullet marker ("- - -"), so a
+                               paragraph's continuation loop used to swallow it and the
+                               break never became an <hr>. Every block branch must test
+                               it first.
+
+                               The prompt no longer asks for a break between the first and
+                               second section (measured: 0 breaks across 9 live generations
+                               after the ask was removed, down from 3 of 5 before). Support
+                               still has to stay here, because this is the path that replays
+                               answers the OLD prompt produced: renderCached() and the
+                               message-edit renderer both call renderMarkdown() directly, so
+                               every cached answer carrying a section break renders through
+                               this branch until its TTL expires. Deleting it would break
+                               already-stored answers with no code change to attribute it to. */
                             let i = 0;
                             while (i < lines.length) {
                                 const line = lines[i];
@@ -1536,8 +1545,18 @@ FRONTEND_JS_TEMPLATE = r"""
                 /* A delimiter with no header above it is dropped (the old behaviour: a
                    stray "|---|" rendered a table made entirely of dashes). But NOT when the
                    line is also a horizontal rule -- a bare "---" has no pipes, so it parses
-                   as a one-column delimiter, and swallowing it would silently delete the
-                   section separator the prompt asks for, in the streamed path only. */
+                   as a one-column delimiter, and swallowing it would delete the break in
+                   this path only: the one-shot renderer tests mdIsBreakLine before its
+                   table branch, so the same input would render an <hr> on reload and
+                   nothing while streaming. The two paths must agree regardless of how
+                   often the input arrives.
+
+                   It arrives rarely now that the prompt stopped asking for section breaks
+                   (0 across 9 live generations), and never from the cache -- cached answers
+                   replay through renderMarkdown directly, not through appendMdLine. So this
+                   carve-out is no longer exercised daily, which is exactly when an
+                   unexplained guard gets "cleaned up". tests/stream.mjs pins it at five
+                   chunk sizes; removing the `!mdIsBreakLine` fails there. */
                 if (aligns && !mdIsBreakLine(line)) return;
 
                 /* Still prose that carries a pipe: it may be the header of a table whose
@@ -2298,7 +2317,7 @@ class SXNGPlugin(Plugin):
                 # ever builds elements it knows about, and links are limited to http(s).
                 # Emphasise real newlines: a section break only exists if the model
                 # actually emits them.
-                "Format: markdown subset only - ## headings, **bold**, *italic*, `code`, > quote blocks, - bullet lists, 1. numbered lists, pipe tables (with a |---| separator row), [label](https://url) links, and `---` horizontal rules between sections. Use REAL newlines to separate sections; put each table row on its own line. No raw HTML tags, no images, no scripts.",
+                "Format: markdown subset only - ## headings, **bold**, *italic*, `code`, > quote blocks, - bullet lists, 1. numbered lists, pipe tables (with a |---| separator row), [label](https://url) links. Use REAL newlines to separate sections; put each table row on its own line. No raw HTML tags, no images, no scripts.",
                 # local patch (2026-09-29): the upstream "Target response length: ~N words"
                 # clause is removed - length targets must not fight SYSTEM_PROMPT.
                 "High density: Expert-briefing level.",

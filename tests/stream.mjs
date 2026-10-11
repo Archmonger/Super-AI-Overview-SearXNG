@@ -57,5 +57,68 @@ for (const every of [2, 5, 13, 40, 200]) {
         await close();
     }
 }
+/* ------------------------------------- thematic breaks on the streamed path */
+/* Why this block exists separately from the one above.
+
+   mdcoverage.mjs already asserts that a bare `---` becomes <hr>, but it drives
+   renderMarkdown() directly. The streamed path reaches that renderer only
+   through commitMdLine(), and BEFORE it gets there the line has to survive the
+   streamed table branch: a bare `---` has no pipes, so mdDelimiterAligns()
+   parses it as a one-column delimiter row, and without the `!mdIsBreakLine`
+   carve-out the line is returned as a swallowed delimiter and never becomes an
+   <hr>. That carve-out was load-bearing precisely because the prompt used to
+   ask for `---` between the first and second sections -- traffic through it was
+   guaranteed by the prompt rather than by a test.
+
+   The ask is gone, and a live A/B confirmed the model stopped drawing them: 3 of
+   5 fresh answers carried a break before the change, 0 of 9 after (5 first
+   answers plus 4 follow-ups, each a real generation -- the answer cache keys on
+   query+lang only, so the comparison needed nonce'd queries to miss). That makes
+   this guard rare rather than daily, which is exactly when an unexplained branch
+   gets "cleaned up" -- and its absence would be visible only on the rare answer
+   that does contain a break, only while streaming, and not at all on reload,
+   because the one-shot renderer has its own carve-out. So the coverage belongs in
+   the suite rather than in the prompt: this fails with "both breaks became <hr>"
+   on every chunk size when the carve-out is removed, and passes with the real
+   table intact when it is present. Chunk sizes include 1 and 1000 so a chunk
+   boundary cannot decide the outcome. */
+console.log('\n=== thematic breaks survive the streamed table branch ===');
+const HRS = [
+    'The direct answer sentence sits here and is long enough to be a paragraph.',
+    '', '---', '',
+    '## Key Facts', 'Some detail follows in the second section.', '',
+    '| A | B |', '|---|---|', '| 1 | 2 |', '', '---', '',
+    '## Third', 'Trailing text after a second break.',
+].join('\n');
+for (const every of [1, 3, 7, 40, 1000]) {
+    const { page, errors, close } = await open('light', HRS, { every, delay: 2 });
+    const done = await waitDone(page, 25000);
+    ok(done, `hr chunk=${every}: stream completed`);
+    const r = await page.evaluate(() => {
+        const d = document.getElementById('sxng-stream-data');
+        return {
+            hrs: d.querySelectorAll('hr.sxng-md-hr').length,
+            tables: d.querySelectorAll('table').length,
+            /* A swallowed or mis-parsed break leaves its literal dashes behind,
+               either in prose or as the content of a table cell. */
+            leaked: (d.textContent.match(/-{3,}/g) || []).length,
+            dashesAsCell: [...d.querySelectorAll('td,th')].some(c => /^-{3,}$/.test(c.textContent.trim())),
+            heads: [...d.querySelectorAll('.sxng-md-h')].map(h => h.textContent.trim()),
+        };
+    });
+    ok(r.hrs === 2, `hr chunk=${every}: both breaks became <hr>`, JSON.stringify(r));
+    ok(r.tables === 1, `hr chunk=${every}: the real table survived and no dash-table appeared`,
+       JSON.stringify({ tables: r.tables }));
+    ok(r.leaked === 0, `hr chunk=${every}: no literal --- left in the text`, JSON.stringify({ leaked: r.leaked }));
+    ok(!r.dashesAsCell, `hr chunk=${every}: --- was not swallowed as a table cell`,
+       JSON.stringify({ dashesAsCell: r.dashesAsCell }));
+    /* The break must not cost the blocks around it either -- a swallowed line is
+       most often visible as the heading that followed it going missing. */
+    ok(JSON.stringify(r.heads) === JSON.stringify(['Key Facts', 'Third']),
+       `hr chunk=${every}: both headings still rendered`, JSON.stringify(r.heads));
+    ok(errors.length === 0, `hr chunk=${every}: no page errors`, JSON.stringify(errors.slice(0, 2)));
+    await close();
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

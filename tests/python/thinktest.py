@@ -438,6 +438,48 @@ try:
        isinstance(prompt, str) and prompt[:60] in sysmsg, sysmsg[:90])
     ck("and still gains today's date", 'Today is' in sysmsg, sysmsg[-80:])
 
+    # --------------------------- the prompt must not recommend section breaks
+    # The renderer still supports <hr> (answers cached while the prompt DID ask
+    # replay through it until their TTL expires), but the prompt must stop ASKING
+    # for one between the first and second section: an HR there costs a line of
+    # the collapsed clamp's budget for a divider the card already draws. Measured
+    # on the live instance: 3 of 5 fresh answers carried such a break while the
+    # ask was in place, 0 of 9 after it was removed.
+    #
+    # The obvious assertion -- "--" absent from the system message -- is wrong,
+    # because the pipe-table clause legitimately ships "|---| separator row".
+    # So ban the PROSE that recommends a thematic break, and separately pin that
+    # the table clause survived: that is what makes the ban non-vacuous in both
+    # directions. A guard that only checks for absence also passes when someone
+    # deletes the whole format line.
+    def _hr_reco(s):
+        """Recommendation-shaped mentions of a thematic break, as opposed to the
+        table delimiter. Returns the offending snippet, or '' when clean."""
+        if not isinstance(s, str):
+            return 'not a string'
+        for rx in (r'horizontal\s+(?:rule|line)',          # prose name of an <hr>
+                   r'`-{2,}`',                             # `---` as its own item
+                   r'separat\w*\s+the\s+first\s+section'):  # the deleted sentence
+            m = re.search(rx, s, re.I)
+            if m:
+                return m.group(0)
+        return ''
+
+    ck("SYSTEM_PROMPT no longer recommends a markdown horizontal rule",
+       _hr_reco(prompt) == '', _hr_reco(prompt))
+    ck("the assembled system message carries no such recommendation either",
+       _hr_reco(sysmsg) == '', _hr_reco(sysmsg))
+    # Positive control for the two absences above: the pipe-table clause is the
+    # one place a dash run legitimately remains. Without it, deleting the format
+    # line outright would satisfy both bans and still report success.
+    ck("while the pipe-table delimiter clause is still asked for",
+       '|---|' in sysmsg and 'separator row' in sysmsg,
+       (re.search(r'pipe tables[^,]*', sysmsg) or ['<absent>'])[0])
+    ck("and the format line still asks for the rest of the subset",
+       all(t in sysmsg for t in ('## headings', 'quote blocks', 'pipe tables',
+                                 'numbered lists', 'No raw HTML')),
+       (re.search(r'Format: markdown subset[^\n]*', sysmsg) or ['<absent>'])[0][:200])
+
     # =========================================== 3. the control reaches the body
     print("=== 3. the dropdown value decides what the upstream is asked for ===")
     plg.cache.enabled = True
