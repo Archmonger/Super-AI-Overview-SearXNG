@@ -14,7 +14,7 @@ import http from 'http';
 import fs from 'fs';
 import puppeteer from 'puppeteer';
 import { cardHtml } from './parts.mjs';
-import { wrap } from './harness.mjs';
+import { wrap, collapsedClampPx } from './harness.mjs';
 
 /* Wait for the stub to record N requests, not for a DOM sign.
    handleAction() appends the user bubble SYNCHRONOUSLY and only then awaits the
@@ -338,17 +338,18 @@ console.log('\n=== 3b. AN ANSWER THAT FITS THE CLAMP IS NOT LEFT COLLAPSED ===')
     /* The hazard the nesting introduced, and the reason the clamp decision is
        measured on the ANSWER rather than on the box: the action row is inside the
        clipping box and only appears when the model stops, so it can push the box
-       past 14rem by itself. If "should we clamp?" were answered by "is anything
+       past the clamp by itself. If "should we clamp?" were answered by "is anything
        cut off?", a short answer plus a tall row would stay collapsed with a Show
        more pill sitting over fully visible prose -- clicking it reveals no extra
        text at all, only the copy/regenerate row.
 
-       The fixture therefore has to create real tension. Measured on this
-       viewport: the clamp is 201.6px and the row is 149px, so the answer must sit
-       between those -- short enough to fit the clamp alone, long enough that
-       answer + row exceed it. A one-line answer would leave the clamp never
-       applied, and every assertion here would pass against broken code. */
-    const SHORT = 'Filler sentence number keeps the answer a predictable size. '.repeat(6).trim();
+       The fixture therefore has to create real tension: the answer must sit
+       BELOW the clamp on its own while answer + row reach ABOVE it. The clamp is
+       read from the shipped rule (collapsedClampPx), and both premises are
+       asserted below before any conclusion is drawn -- a one-line answer would
+       leave the clamp never applied, and every assertion here would pass against
+       broken code. */
+    const SHORT = 'Filler sentence number keeps the answer a predictable size. '.repeat(11).trim();
     const s = await scenario({ answers: [SHORT] });
     await s.until(() => {
         const f = document.getElementById('sxng-footer');
@@ -362,29 +363,23 @@ console.log('\n=== 3b. AN ANSWER THAT FITS THE CLAMP IS NOT LEFT COLLAPSED ===')
         const cs = getComputedStyle(f);
         return cs.animationName === 'none' || cs.opacity === '1';
     }, 8000);
-    const st = await s.page.evaluate(() => {
+    const clamp = await collapsedClampPx(s.page);
+    const st = await s.page.evaluate((clampPx) => {
         const w = document.getElementById('sxng-answer-wrap');
         const d = document.getElementById('sxng-stream-data');
         const f = document.getElementById('sxng-footer');
         const wr = w.getBoundingClientRect(), fr = f.getBoundingClientRect();
-        /* The clamp comes from the stylesheet as 14rem, but the live max-height
-           reads 'none' the moment the clamp is released -- which is the very thing
-           being asserted. So derive it from the root font size instead of reading
-           it off the element; reading it off the element would report the released
-           state as its own precondition. */
-        const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
-        return { clamp: root * 14,
-                 rootPx: root,
+        return { clamp: clampPx,
+                 rootPx: parseFloat(getComputedStyle(document.documentElement).fontSize),
                  clientH: w.clientHeight, dataH: d.offsetHeight, scrollH: w.scrollHeight,
                  footerH: f ? f.offsetHeight : 0,
                  collapsed: w.classList.contains('sxng-collapsed'),
                  overflowing: w.classList.contains('sxng-is-overflowing'),
                  pill: getComputedStyle(document.querySelector('.sxng-show-more-wrap')).display,
                  /* Where the row sits relative to where the clamp LINE would be. */
-                 rowBottomPastClampLine: Math.round(fr.bottom - (wr.top + root * 14)),
+                 rowBottomPastClampLine: Math.round(fr.bottom - (wr.top + clampPx)),
                  rowClipped: fr.bottom > wr.top + w.clientHeight + 1 };
-    });
-    const clamp = st.clamp;
+    }, clamp);
     /* Premise first. Without this the scenario silently degrades to "nothing was
        ever at stake", which is how two mutants passed this block unobserved. */
     ok('the fixture really answers the question: answer fits the clamp...',
@@ -645,7 +640,7 @@ console.log('\n=== 8. CACHED RENDER: SAME CLAMP AND ROW CONTRACT ===');
     ok('a long stored answer stays clamped and offers the pill',
        c.collapsed && c.overflowing && c.pill === 'flex', JSON.stringify(c));
 
-    const s2 = await scenario({ cached: 'Filler sentence number keeps the answer a predictable size. '.repeat(6).trim() });
+    const s2 = await scenario({ cached: 'Filler sentence number keeps the answer a predictable size. '.repeat(11).trim() });
     await s2.until(() => {
         const f = document.getElementById('sxng-footer');
         return !!f && f.style.display === 'flex';
@@ -656,17 +651,17 @@ console.log('\n=== 8. CACHED RENDER: SAME CLAMP AND ROW CONTRACT ===');
         const cs = getComputedStyle(f);
         return cs.animationName === 'none' || cs.opacity === '1';
     }, 8000);
-    const c2 = await s2.page.evaluate(() => {
+    const clamp2 = await collapsedClampPx(s2.page);
+    const c2 = await s2.page.evaluate((clampPx) => {
         const w = document.getElementById('sxng-answer-wrap');
         const f = document.getElementById('sxng-footer');
         const d = document.getElementById('sxng-stream-data');
         const wr = w.getBoundingClientRect(), fr = f.getBoundingClientRect();
-        const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
         return { collapsed: w.classList.contains('sxng-collapsed'),
                  pill: getComputedStyle(document.querySelector('.sxng-show-more-wrap')).display,
-                 dataH: d.offsetHeight, footerH: f.offsetHeight, clamp: root * 14,
+                 dataH: d.offsetHeight, footerH: f.offsetHeight, clamp: clampPx,
                  /* Once the clamp is RELEASED the wrap grows to its content, so
-                    "was the row past the 14rem line" is only meaningful as a
+                    "was the row past the clamp line" is only meaningful as a
                     premise about what would have happened. Reachability is proven
                     the way a reader experiences it: can the pointer actually land
                     on the button. A clipped control fails this. */
@@ -678,8 +673,8 @@ console.log('\n=== 8. CACHED RENDER: SAME CLAMP AND ROW CONTRACT ===');
                      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
                      return !!hit && (hit === b || b.contains(hit));
                  })(),
-                 rowPastHypotheticalClamp: Math.round(fr.bottom - (wr.top + root * 14)) };
-    });
+                 rowPastHypotheticalClamp: Math.round(fr.bottom - (wr.top + clampPx)) };
+    }, clamp2);
     /* Same premise the cold counterpart asserts: were this answer left clamped,
        the row really would have been cut off. Without it the scenario proves
        nothing, because an answer short enough to need no clamp passes trivially. */

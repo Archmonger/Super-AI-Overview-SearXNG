@@ -1291,8 +1291,9 @@ FRONTEND_JS_TEMPLATE = r"""
     /* Should the clamp be released -- measured on the ANSWER only. The clamp
        exists to hide a long ANSWER; if the answer fits inside it, there is
        nothing to reveal, and the clamp must go even when the answer plus the
-       action row together exceed 14rem. Measuring the box instead would leave a
-       short answer "collapsed" with a Show more pill over a fully visible answer,
+       action row together exceed the clamp. Measuring the box instead would
+       leave a short answer "collapsed" with a Show more pill over a fully
+       visible answer,
        where clicking it reveals no extra prose -- only the copy/regenerate row. */
     const answerFitsInClamp = () => !!answerWrap
         && !!data && data.offsetHeight <= answerWrap.clientHeight + 10;
@@ -3076,7 +3077,7 @@ class SXNGPlugin(Plugin):
                             fill: var(--sxng-title-icon);
                         }}
                         #sxng-answer-wrap {{ position: relative; }}
-                        #sxng-answer-wrap.sxng-collapsed {{ max-height: 14rem; overflow: hidden; }}
+                        #sxng-answer-wrap.sxng-collapsed {{ max-height: 17.5rem; overflow: hidden; }}
                         .sxng-show-more-wrap {{
                             display: none; position: absolute; bottom: 0; left: 0; right: 0; height: 9rem;
                             /* The pill is full width, so the fade has to end exactly where

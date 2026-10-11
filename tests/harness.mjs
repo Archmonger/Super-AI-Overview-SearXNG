@@ -91,12 +91,46 @@ export async function breakSecureContext(page) {
     });
 }
 
+/* The collapsed clamp, in px, as the SHIPPED stylesheet declares it.
+
+   Suites need this number to build a fixture whose answer fits the clamp while
+   answer + action row overflow it -- and the obvious ways to get it are both
+   wrong. Hardcoding `root * 14` silently drifts: raise the clamp in the
+   stylesheet and the premise assertions keep grading against the OLD value, so
+   the fixture stops being a fixture and the block passes against broken code.
+   Reading `getComputedStyle(wrap).maxHeight` is circular, because releasing the
+   clamp sets it to `none` -- the very thing under test -- so the released state
+   reports itself as its own precondition.
+
+   So: put the class back for one synchronous moment and read what the cascade
+   resolves. No paint happens between the add and the remove, the number comes
+   from the real rule (property, unit and rem resolution all included), and if
+   the declaration is ever deleted the result is `none` -- which throws here
+   rather than quietly returning a stale constant. */
+export async function collapsedClampPx(page) {
+    const r = await page.evaluate(() => {
+        const w = document.getElementById('sxng-answer-wrap');
+        if (!w) return { err: 'no #sxng-answer-wrap' };
+        const had = w.classList.contains('sxng-collapsed');
+        if (!had) w.classList.add('sxng-collapsed');
+        const raw = getComputedStyle(w).maxHeight;
+        if (!had) w.classList.remove('sxng-collapsed');
+        const px = parseFloat(raw);
+        return { raw: raw, px: px };
+    });
+    if (!Number.isFinite(r.px)) {
+        throw new Error('collapsed clamp is not a length: ' + JSON.stringify(r));
+    }
+    return r.px;
+}
+
 /* Expand a collapsed answer the way a reader must, then let the entrance
    animation settle.
 
    The copy / regenerate / composer row lives INSIDE #sxng-answer-wrap, which
-   clips to 14rem with overflow:hidden. A clipped-out element is not hit-testable,
-   so page.click('#btn-copy') on a collapsed answer can never land -- correctly,
+   clips to the collapsed max-height with overflow:hidden. A clipped-out element
+   is not hit-testable, so page.click('#btn-copy') on a collapsed answer can
+   never land -- correctly,
    since a real reader cannot click it either. Suites that need the row therefore
    have to expand first. Doing it by clicking the Show more pill (rather than
    removing sxng-collapsed with evaluate) keeps the assertion path honest: it

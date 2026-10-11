@@ -486,10 +486,13 @@
                         /* --------------------------------------------------------------------
                            THE MENU IS A BODY-LEVEL OVERLAY, not a child of the pill.
 
-                           The answer box is #sxng-answer-wrap.sxng-collapsed { max-height:
-                           14rem; overflow: hidden } while collapsed, so a menu inside the
-                           pill would be clipped the moment the answer ran past 14rem -- the
-                           common case, and precisely when a menu is most needed. A single
+                           While collapsed, #sxng-answer-wrap carries a max-height with
+                           overflow:hidden (one rule in the stylesheet; its exact value is
+                           deliberately not restated here -- a number copied into prose goes
+                           stale the day someone retunes the clamp). A menu inside the pill
+                           would therefore be clipped the moment the answer ran past that
+                           clamp -- the common case, and precisely when a menu is most
+                           needed. A single
                            fixed-position overlay escapes every clipping and transformed
                            ancestor, and one shared node is cheaper than one per badge.
                            -------------------------------------------------------------------- */

@@ -1960,10 +1960,13 @@ CITATION_HELPER_JS = r'''
                         /* --------------------------------------------------------------------
                            THE MENU IS A BODY-LEVEL OVERLAY, not a child of the pill.
 
-                           The answer box is #sxng-answer-wrap.sxng-collapsed { max-height:
-                           14rem; overflow: hidden } while collapsed, so a menu inside the
-                           pill would be clipped the moment the answer ran past 14rem -- the
-                           common case, and precisely when a menu is most needed. A single
+                           While collapsed, #sxng-answer-wrap carries a max-height with
+                           overflow:hidden (one rule in the stylesheet; its exact value is
+                           deliberately not restated here -- a number copied into prose goes
+                           stale the day someone retunes the clamp). A menu inside the pill
+                           would therefore be clipped the moment the answer ran past that
+                           clamp -- the common case, and precisely when a menu is most
+                           needed. A single
                            fixed-position overlay escapes every clipping and transformed
                            ancestor, and one shared node is cheaper than one per badge.
                            -------------------------------------------------------------------- */
@@ -3961,8 +3964,9 @@ FRONTEND_JS_TEMPLATE = r"""
     /* Should the clamp be released -- measured on the ANSWER only. The clamp
        exists to hide a long ANSWER; if the answer fits inside it, there is
        nothing to reveal, and the clamp must go even when the answer plus the
-       action row together exceed 14rem. Measuring the box instead would leave a
-       short answer "collapsed" with a Show more pill over a fully visible answer,
+       action row together exceed the clamp. Measuring the box instead would
+       leave a short answer "collapsed" with a Show more pill over a fully
+       visible answer,
        where clicking it reveals no extra prose -- only the copy/regenerate row. */
     const answerFitsInClamp = () => !!answerWrap
         && !!data && data.offsetHeight <= answerWrap.clientHeight + 10;
@@ -7597,7 +7601,7 @@ class SXNGPlugin(Plugin):
                             fill: var(--sxng-title-icon);
                         }}
                         #sxng-answer-wrap {{ position: relative; }}
-                        #sxng-answer-wrap.sxng-collapsed {{ max-height: 14rem; overflow: hidden; }}
+                        #sxng-answer-wrap.sxng-collapsed {{ max-height: 17.5rem; overflow: hidden; }}
                         .sxng-show-more-wrap {{
                             display: none; position: absolute; bottom: 0; left: 0; right: 0; height: 9rem;
                             /* The pill is full width, so the fade has to end exactly where
