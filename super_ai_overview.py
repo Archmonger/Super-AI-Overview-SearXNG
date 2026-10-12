@@ -98,7 +98,7 @@ _RESEARCH_SPAN_RE = re.compile(
 # budget. WEB_SEARCH_MAX_ROUNDS_CAP is that backstop: invisible in normal use,
 # and the only thing between a stubborn model and a held serving thread.
 WEB_SEARCH_BUDGET_SEC = 25.0
-WEB_SEARCH_MAX_CALLS_DEFAULT = 2
+WEB_SEARCH_MAX_CALLS_DEFAULT = 5
 WEB_SEARCH_MAX_CALLS_CAP = 6
 WEB_SEARCH_MAX_ROUNDS_CAP = 6
 WEB_SEARCH_QUERY_CHARS = 200

@@ -180,7 +180,7 @@ for the full reference with defaults and interactions.
 | `LLM_CACHE_MAX` | `5000` | Row cap, so an unattended instance cannot grow the file forever |
 | `LLM_CACHE_DIR` | data path | Override the cache directory |
 | `LLM_SELF_WEB_SEARCH_TOOL` | `true` | Let the model search this instance via native tool calling |
-| `LLM_MAX_CONSECUTIVE_TOOL_CALLS` | `2` | Searches one answer may execute (clamped 1-6) |
+| `LLM_MAX_CONSECUTIVE_TOOL_CALLS` | `5` | Searches one answer may execute (clamped 1-6) |
 
 Three interactions worth knowing before you tune anything:
 

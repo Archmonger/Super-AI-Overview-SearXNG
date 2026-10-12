@@ -411,6 +411,84 @@ try:
     ck("deadline exit also asks for an answer",
        bool(msgs8) and 'search limit' in (msgs8[-1].get('content') or '').lower(), msgs8[-1:])
 
+    # ---------------------------------------------------------------- case 8b
+    print("\n=== wall-clock deadline AFTER searches have run (the common exit) ===")
+    # Case 8 above reaches the deadline with a negative budget, so it only ever
+    # exercises the zero-search path. Now that the default call budget is 5, the
+    # realistic way an answer runs out of time is several searches landing and the
+    # clock crossing mid-round -- a DIFFERENT branch, with a different tool reply
+    # ("Search unavailable." per call, versus the cap's "budget reached") and a
+    # different refusal count. Untested branches are where empty completions hide,
+    # so this pins the one the raised default actually walks into.
+    #
+    # The clock is shimmed on the plugin module rather than slept on: a real
+    # 25-second wait is neither deterministic nor affordable, and patching the
+    # stdlib module globally would leak into every later case. Forwarding
+    # everything except monotonic() keeps the route's own time.time() token checks
+    # honest.
+    search_calls.clear()
+    real_time_mod = m.time
+    class _Clock:
+        """monotonic() advances STEP seconds per call; all else passes through."""
+        STEP = 10.0
+        def __init__(self): self.n = 0
+        def monotonic(self):
+            v = self.n * self.STEP; self.n += 1; return v
+        def __getattr__(self, name): return getattr(real_time_mod, name)
+    clock = _Clock()
+    m.time = clock
+    try:
+        five = FakeConn(rounds=[
+            search_round([
+                (0, "c0", "web_search", [q("first query")]),
+                (1, "c1", "web_search", [q("second query")]),
+                (2, "c2", "web_search", [q("third query")]),
+            ]),
+            answer_round("Answered after the clock ran out."),
+        ])
+        m._get_streaming_connection = lambda url: (five, '/v1/chat/completions')
+        m._run_self_search = make_search()
+        m._TOOL_SUPPORT_CACHE.clear()
+        # The knob must NOT be the thing that stops this round, or the case below
+        # silently tests the cap again. The cap is 6 and three calls are asked for,
+        # so the only ceiling that can bite here is the clock.
+        ambient_calls = plg.max_search_calls
+        plg.max_search_calls = m.WEB_SEARCH_MAX_CALLS_CAP
+        code8b, raw8b = run_post(BASE)
+        plg.max_search_calls = ambient_calls
+    finally:
+        m.time = real_time_mod
+    # Two of the three land: monotonic is consulted once for the deadline and once
+    # per call, so at STEP=10 the third call reads 30.0 against a 25.0 deadline.
+    ck("the clock shim was actually consulted", clock.n >= 4, clock.n)
+    ck("some searches ran before the clock ran out", len(search_calls) > 0,
+       [s['query'] for s in search_calls])
+    ck("but not all of them -- the per-call deadline fired", len(search_calls) == 2,
+       [s['query'] for s in search_calls])
+    ck("answer still delivered after the deadline mid-round",
+       "Answered after the clock ran out" in raw8b, raw8b[:60])
+    ck("one disclosure per search that actually ran",
+       raw8b.count(O) == 2 and raw8b.count(C) == 2, (raw8b.count(O), raw8b.count(C)))
+    msgs8b = (five.requests[-1] if len(five.requests) > 1 else {}).get('messages') or []
+    replies8b = [x for x in msgs8b if x.get('role') == 'tool']
+    ck("every call still got a tool reply",
+       sorted(x.get('tool_call_id') for x in replies8b) == ['c0', 'c1', 'c2'],
+       [x.get('tool_call_id') for x in replies8b])
+    # The distinguishing assertion: this is the DEADLINE branch, not the call-cap
+    # branch. Their tool replies differ by wording, and only this one is reached by
+    # the raised default.
+    refused8b = [x for x in replies8b if 'unavailable' in (x.get('content') or '').lower()]
+    ck("the refused call cites the clock, not the call cap",
+       len(refused8b) == 1 and refused8b[0].get('tool_call_id') == 'c2',
+       [(x.get('tool_call_id'), (x.get('content') or '')[:30]) for x in replies8b])
+    ck("the cap wording is absent, so this is not case 9 in disguise",
+       not any('budget reached' in (x.get('content') or '').lower() for x in replies8b),
+       [(x.get('tool_call_id'), (x.get('content') or '')[:24]) for x in replies8b])
+    fin8b = five.requests[-1] if len(five.requests) > 1 else {}
+    ck("deadline-mid-round exit uses the same final request shape",
+       bool(fin8b.get('tools')) and fin8b.get('tool_choice') == 'none',
+       (bool(fin8b.get('tools')), fin8b.get('tool_choice')))
+
     # ---------------------------------------------------------------- case 9
     print("\n=== call budget: ONE round asking for four searches at once ===")
     # The reported fault exactly: LLM_MAX_CONSECUTIVE_TOOL_CALLS=2 followed by four
@@ -493,16 +571,37 @@ try:
     _KEY = 'LLM_MAX_CONSECUTIVE_TOOL_CALLS'
     real_env = _os.environ.get(_KEY)
     try:
-        # None means "key absent", which is the default path rather than a value.
+        # Expectations come from the module's own constants rather than literals.
+        # Hardcoding them here let the sweep keep asserting the OLD default after
+        # the default moved: the parser was fine and the test was stale, which is
+        # the worst combination because it reads as a passing contract. None means
+        # "key absent", which is the default path rather than a value.
+        _DEFAULT = m.WEB_SEARCH_MAX_CALLS_DEFAULT
+        _CAP = m.WEB_SEARCH_MAX_CALLS_CAP
+        # _DEFAULT and _CAP must be DISTINCT from the low bound of 1, or the
+        # "clamped up" rows and the "falls back to the default" rows all expect 1
+        # and the sweep passes without distinguishing a clamp from a fallback --
+        # coverage lost silently, so it is refused here rather than noticed later.
+        ck("the default is distinct from the low bound, so the sweep can tell a "
+           "clamp from a fallback", _DEFAULT > 1, (_DEFAULT, _CAP))
+        ck("the cap is distinct from the low bound, so the clamp is observable",
+           _CAP > 1, (_DEFAULT, _CAP))
+        ck("the cap is above the default, so the default is reachable",
+           _CAP >= _DEFAULT, (_DEFAULT, _CAP))
         for _val, _want, _why in [
             ('1', 1, 'low bound honoured'),
-            ('3', 3, 'value inside the range used as given'),
+            # Deliberately NOT _DEFAULT and NOT _CAP: a row that asks for the
+            # default and expects the default is satisfied by a parser that
+            # ignores the environment entirely, which is the very bug this sweep
+            # exists to catch. A value distinct from both proves the env is read.
+            (str(1 + (_CAP // 2)), 1 + (_CAP // 2),
+             'value inside the range used as given (distinct from the default)'),
             ('0', 1, 'zero clamped up -- a zero budget would never search at all'),
             ('-5', 1, 'negative clamped up'),
-            ('99', 6, 'clamped to the cap, since this multiplies engine hits per request'),
-            ('nonsense', 2, 'unparseable falls back to the default'),
-            ('', 2, 'empty string falls back to the default'),
-            (None, 2, 'absent falls back to the default'),
+            (str(_CAP + 93), _CAP, 'clamped to the cap, since this multiplies engine hits per request'),
+            ('nonsense', _DEFAULT, 'unparseable falls back to the default'),
+            ('', _DEFAULT, 'empty string falls back to the default'),
+            (None, _DEFAULT, 'absent falls back to the default'),
         ]:
             if _val is None:
                 _os.environ.pop(_KEY, None)
@@ -519,8 +618,12 @@ try:
         plg._load_config()
     # Restoring matters beyond hygiene: every later case in this file runs with the
     # ambient setting, and a leaked clamp would silently change what they measure.
+    # The expected side is clamped too: max_search_calls is always clamped, so
+    # comparing it against a raw int(real_env) would report a false failure for an
+    # ambient value that is out of range to begin with.
     ck("ambient value restored after the sweep",
-       plg.max_search_calls == (int(real_env) if real_env else 2),
+       plg.max_search_calls == (max(1, min(_CAP, int(real_env))) if real_env
+                                else _DEFAULT),
        plg.max_search_calls)
 
 except Exception:

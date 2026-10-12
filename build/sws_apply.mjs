@@ -261,6 +261,67 @@ src = mustReplace(src, tailLine, loop + '\n\n' + tailLine, 'loop splice');
     if (/_openai_once\([^)]*\bFalse\b/.test(src)) problems.push('a call still passes a boolean tool_mode');
     if (!src.includes('body["tool_choice"] = tool_mode')) problems.push('tool_mode is not applied to the request body');
     if (!src.includes('FINAL_NUDGE')) problems.push('the final round has no instruction to answer');
+
+    /* The call budget's default is written down in three places and only one of
+       them is executed: the constant here, the README table, and the section
+       header in docs/ENVIRONMENT.md. Raising the constant silently leaves both
+       documents promising a number the plugin does not have, and a reader tunes
+       the knob against a default that no longer exists. Checked against the
+       ASSEMBLED file, because that is the value the container actually runs.
+
+       Each pattern must MATCH at all: a renamed heading or a deleted table row is
+       not "no disagreement", it is a guard that stopped guarding, so a blind
+       guard is reported as its own failure. */
+    const coded = /\bWEB_SEARCH_MAX_CALLS_DEFAULT\s*=\s*(\d+)/.exec(src);
+    const capped = /\bWEB_SEARCH_MAX_CALLS_CAP\s*=\s*(\d+)/.exec(src);
+    if (!coded) problems.push('WEB_SEARCH_MAX_CALLS_DEFAULT not found in the assembled plugin');
+    if (!capped) problems.push('WEB_SEARCH_MAX_CALLS_CAP not found in the assembled plugin');
+    if (coded && capped && +coded[1] > +capped[1]) {
+        problems.push(`the default (${coded[1]}) exceeds its own cap (${capped[1]}), so it is unattainable`);
+    }
+    if (coded) {
+        /* import.meta.url is build/sws_apply.mjs even though the applier RUNS in
+           the build's temp work dir, so the docs are one level up from there --
+           not from cwd, which holds only live.py and the fragments.
+
+           Both numbers are checked, not just the default: the cap is written into
+           the same two sentences ("clamped 1-6"), so it drifts the same way and is
+           one field away from being the next bug. Each pattern must match at least
+           once AND every match must agree -- a stale duplicate further down the
+           page, or a stray line inserted above the real section, is a disagreement
+           rather than an invisible extra. */
+        const want = { default: coded[1], cap: capped ? capped[1] : null };
+        const SITES = [
+            ['../README.md', 'README.md', [
+                ['default', /\|\s*`LLM_MAX_CONSECUTIVE_TOOL_CALLS`\s*\|\s*`(\d+)`\s*\|/g, 'default'],
+                ['cap', /\|\s*`LLM_MAX_CONSECUTIVE_TOOL_CALLS`\s*\|\s*`\d+`\s*\|\s*[^|\n]*clamped\s+(\d+)-(\d+)/g, 'cap'],
+            ]],
+            ['../docs/ENVIRONMENT.md', 'docs/ENVIRONMENT.md', [
+                ['default', /###\s*`LLM_MAX_CONSECUTIVE_TOOL_CALLS`\s*\n+Default\s*`(\d+)`/g, 'default'],
+                ['cap', /###\s*`LLM_MAX_CONSECUTIVE_TOOL_CALLS`\s*\n+Default\s*`\d+`,\s*clamped to\s*`(\d+)\.\.(\d+)`/g, 'cap'],
+            ]],
+        ];
+        for (const [href, label, checks] of SITES) {
+            let text;
+            try {
+                text = fs.readFileSync(new URL(href, import.meta.url), 'utf8');
+            } catch {
+                problems.push(`${label} is unreadable, so the documented budget cannot be checked`);
+                continue;
+            }
+            for (const [what, re, wantKey] of checks) {
+                const found = [...text.matchAll(re)].map(m => m[what === 'cap' ? 2 : 1]);
+                if (!found.length) {
+                    problems.push(`${label} no longer documents the tool-call ${what} -- the guard is blind, update its pattern`);
+                    continue;
+                }
+                const bad = found.filter(v => v !== want[wantKey]);
+                if (bad.length) {
+                    problems.push(`${label} documents the tool-call ${what} as ${bad.join('/')} but the code says ${want[wantKey]}`);
+                }
+            }
+        }
+    }
     if (problems.length) {
         console.error('FAIL [tool-call wiring] ' + problems.join('; '));
         process.exit(1);

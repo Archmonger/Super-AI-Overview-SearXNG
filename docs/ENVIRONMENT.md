@@ -209,15 +209,19 @@ engine suspended for the query you were actually trying to answer; on an instanc
 that also serves the public internet, weigh that before enabling.
 
 ### `LLM_MAX_CONSECUTIVE_TOOL_CALLS`
-Default `2`, clamped to `1..6`. How many **searches** one answer may execute.
+Default `5`, clamped to `1..6`. How many **searches** one answer may execute.
 
 It counts searches, not rounds, which matters because the two are not the same: a
 model may answer one round with several searches at once. Counting rounds here let
 a setting of `2` run 4 searches, so the knob did not do what its name says.
 
 Each search costs a completion plus an engine hit, so this is the multiplier on
-upstream cost and on rate-limited engines. Raise it only for a private instance
-with a router that bills nothing.
+upstream cost and on rate-limited engines. The default sits one below the cap on
+purpose: a model that has to triangulate a date, a version and a name usually needs
+more than two lookups, and cutting it short produces a worse answer rather than an
+error. On an instance that serves the public internet, or behind a router that
+bills per completion, LOWER it -- a burst of self-searches can get an upstream engine
+rate-limited or suspended for the query you were actually trying to answer.
 
 Rounds get a separate, higher ceiling (`WEB_SEARCH_MAX_ROUNDS_CAP` in the source,
 not an environment variable), because searches alone cannot bound the loop: a model
