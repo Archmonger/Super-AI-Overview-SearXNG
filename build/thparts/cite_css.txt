@@ -91,6 +91,62 @@
                                what turns "stretch to the text line" into "stretch to the
                                pill's inside". Asserted by measurement in cite.mjs. */
                             margin-block: -0.13rem;
+                            /* The disc must also DECLARE the width it ends up with.
+
+                               Without this, every pill truncated a domain that plainly
+                               fits. The deficit was never a cap or a shrinking rule a
+                               reader could justify -- it was EXACTLY the disc's own
+                               width, at every root font size. On the live instance
+                               every pill on the page was clipped by precisely that
+                               much: glama.ai 55px of text in a 39px label, redhat.com
+                               74px in 57px, en.wikipedia.org 108px in 91px.
+
+                               That exactness is the signature of this chain:
+
+                               aspect-ratio makes the disc's width a FUNCTION of its
+                               height, and align-self:stretch supplies that height only
+                               from the flex line. But during the button's max-content
+                               sizing pass the cross size is still indefinite, so there is
+                               nothing for aspect-ratio to transfer: the disc contributes
+                               0 to the pill's intrinsic main size. The button is capped
+                               (max-width on .sxng-cite-btn), the disc cannot shrink
+                               (flex: 0 0 auto), so the only item left to absorb a
+                               missing width is the label -- the one item allowed to
+                               shrink past its content (min-width: 0). It loses exactly
+                               the disc's width, and text-overflow then spends the gap on
+                               an ellipsis.
+
+                               A floor on the cross axis is what breaks the loop: it is a
+                               size the intrinsic pass can see even when stretch has not
+                               resolved yet, and aspect-ratio transfers IT, so the disc
+                               finally contributes what it will actually occupy. The
+                               height stays stretch's -- the floor is not binding, it is
+                               the height stretch already produces restated -- and
+                               squareness still comes from aspect-ratio, not from a
+                               second number. cite.mjs asserts both halves of that claim
+                               rather than trusting it: 'A SHORT DOMAIN IS NOT TRUNCATED'
+                               pins the label reaching its text width with the disc
+                               still present, square and inside the paragraph's line box,
+                               and 'THE FLOOR TRACKS THE ROOT FONT SIZE' repeats it at
+                               three root sizes so a constant that merely happens to fit
+                               one of them fails.
+
+                               1lh + twice the padding-block is the pill's own inner
+                               height, so this restates a size the pill already dictates
+                               rather than inventing one. 1lh is the label's line box:
+                               the disc inherits the button's line-height, and the label
+                               is sized by that same line. Deliberately the same 0.13 as
+                               margin-block and padding-block above -- cite_apply asserts
+                               all three agree, because a floor that drifts from them
+                               silently re-truncates or inflates the pill.
+
+                               lh needs Chrome 109 / Firefox 120 / Safari 16.4. On an
+                               older engine the declaration is invalid at parse time, so
+                               min-height stays auto and the pill degrades to exactly the
+                               old behaviour -- truncated, but still square and still one
+                               line tall. 'WITHOUT THE FLOOR THE PILL DEGRADES
+                               GRACEFULLY' forces that state and asserts it. */
+                            min-height: calc(1lh + 2 * 0.13rem);
                             aspect-ratio: 1;
                             border-radius: 50%;
                             overflow: hidden;

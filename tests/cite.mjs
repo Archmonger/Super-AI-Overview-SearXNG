@@ -25,7 +25,7 @@ const A = {
     ],
 };
 
-const { cardHtml } = await import('./parts.mjs');
+const { cardHtml, ICSS } = await import('./parts.mjs');
 
 async function withCard(answer, theme = 'light', extra = {}) {
     /* Bypass harness.open(): it hardcodes cardHtml defaults, and these tests
@@ -829,6 +829,284 @@ console.log('\n=== TRUNCATION ===');
         check('label cannot wrap', m.wrap === 'nowrap', m.wrap);
         check('pill stays bounded', m.pillW <= 14 * 16 + 24, JSON.stringify(m));
     } finally { await t.close(); }
+}
+
+/* ---------------------------------------------- the domain that plainly fits */
+/* The truncation above is the intended behaviour. This is the bug it was
+   hiding: a SHORT domain was clipped too, so aggressively that only three
+   characters survived. On the live instance every pill on the page was
+   clipped -- glama.ai 55px of text inside a 39px label, redhat.com 74px
+   inside 57px, en.wikipedia.org 108px inside 91px -- and never by a cap.
+
+   The deficit was EXACTLY the width of the favicon disc. aspect-ratio makes
+   the disc's width a function of a height that align-self:stretch only supplies
+   from the flex line, so during the button's max-content pass -- cross size
+   still indefinite -- the disc contributes 0 to the pill's intrinsic width. The
+   button is capped and the disc cannot shrink, so the label, the one item
+   allowed below its content size, absorbs the whole difference and spends it on
+   an ellipsis.
+
+   The assertions are deliberately written so the disc cannot cheat them:
+   "not clipped" reads scrollWidth/clientWidth, which needs no measurement of
+   the disc at all, and the disc's own geometry is asserted separately. A fix
+   that hid the disc would satisfy the first and fail the second; a fix that
+   hardcoded the disc's width would satisfy those but fail the cap check and the
+   root-size group, where a constant stops tracking the disc at a large root. */
+console.log('\n=== A SHORT DOMAIN IS NOT TRUNCATED ===');
+{
+    const SHORT = {
+        urls: ['https://glama.ai/models', 'https://en.wikipedia.org/wiki/Paris',
+               'https://this-is-a-very-long-subdomain-name-for-truncation-testing.example-for-ellipsis.co.uk/deep/page?utm=1'],
+        sources: [
+            { u: 'https://glama.ai/models', t: 'GLMA', s: 'The model directory.', f: '/favicon_proxy?authority=glama.ai&h=aaa' },
+            { u: 'https://en.wikipedia.org/wiki/Paris', t: 'Paris - Wikipedia', s: 'Paris is the capital of France.', f: '' },
+            A.sources[2],
+        ],
+    };
+    /* Four shapes of the same pill, all four drawn by this one answer: a single
+       source, two sources (so +N competes for the same width), an unresolved
+       marker whose label is the word "unknown", and a genuinely long domain --
+       which MUST still truncate. Without that fourth pill the group would only
+       prove "nothing ever truncates", which is as broken as the bug. */
+    const t = await withCard('Models on glama [1], also [1, 2], nothing [9], long [3].', 'light', { card: SHORT });
+    try {
+        await waitDone(t.page);
+        const m = await t.page.evaluate(() => {
+            return [...document.querySelectorAll('.sxng-cite-btn')].map((b) => {
+                const l = b.querySelector('.sxng-cite-label');
+                const i = b.querySelector('.sxng-cite-icon');
+                /* Two INDEPENDENT measurements of the text's own width. They agree
+                   only if both are sound, so neither can be a restatement of the
+                   other and neither needs a magic floor like "natural > 40" to be
+                   trusted.
+
+                   (1) a clone taken out of the flex line at width:max-content;
+                   (2) canvas measureText, which never consults any layout box.
+
+                   A Range over the label is NOT usable here and that is worth the
+                   note: on an overflowing nowrap text node Chrome emits one rect
+                   per layout fragment, so the long domain's 550px text reported
+                   550 + 154 = 704 and the sum double-counts. */
+                const cs = getComputedStyle(l);
+                const probe = l.cloneNode(true);
+                /* width:max-content is load-bearing. A bare absolutely positioned
+                   clone is shrink-to-fit, and shrink-to-fit CAPS at the available
+                   width -- so the long domain's clone would report the pill's own
+                   550px rather than the text's width. */
+                probe.style.cssText = 'position:absolute;visibility:hidden;top:0;left:0;'
+                    + 'max-width:none;overflow:visible;width:max-content;white-space:nowrap';
+                probe.style.font = cs.font;
+                probe.style.letterSpacing = cs.letterSpacing;
+                document.body.appendChild(probe);
+                const cloneW = probe.getBoundingClientRect().width;
+                probe.remove();
+                const ctx = document.createElement('canvas').getContext('2d');
+                /* The shorthand carries weight, size and family; letterSpacing is
+                   set separately because it is not part of the shorthand. If a
+                   browser ever ignores it the two measurements diverge by 0.01em
+                   per character -- ~9px across the long fixture -- so the agreement
+                   check below fails loudly rather than silently. */
+                ctx.font = cs.font;
+                if ('letterSpacing' in ctx) ctx.letterSpacing = cs.letterSpacing;
+                const canvasW = ctx.measureText(l.textContent).width;
+                const ir = i.getBoundingClientRect();
+                const lr = l.getBoundingClientRect();
+                /* .sxng-md-p is the host paragraph whose 1.62 line-height is the
+                   budget the pill must stay inside -- the same anchor the
+                   one-line-height group uses. closest('p') is NOT a substitute:
+                   the whole answer sits inside a template <p> whose own
+                   line-height resolves to `normal`, so it reports the wrong box
+                   and the check below would grade a number the design never
+                   promises. */
+                const host = l.closest('.sxng-md-p') || l.closest('p');
+                /* Read from the cascade rather than recomputed here. A tolerance
+                   built from 2 * 0.13rem + border is a derived constant: retune
+                   the stylesheet and it grades the OLD geometry, so the check
+                   would still pass against code that grew the pill. */
+                const lineBox = host ? parseFloat(getComputedStyle(host).lineHeight) : NaN;
+                return {
+                    text: l.textContent,
+                    cloneW: +cloneW.toFixed(2), canvasW: +canvasW.toFixed(2),
+                    labelW: +lr.width.toFixed(2),
+                    sw: l.scrollWidth, cw: l.clientWidth,
+                    clipped: l.scrollWidth > l.clientWidth + 1,
+                    discW: +ir.width.toFixed(2), discH: +ir.height.toFixed(2),
+                    offSquare: +Math.abs(ir.width - ir.height).toFixed(2),
+                    discVisible: getComputedStyle(i).display !== 'none' && ir.width > 0,
+                    btnW: +b.getBoundingClientRect().width.toFixed(2),
+                    btnH: +b.getBoundingClientRect().height.toFixed(2),
+                    labelH: +lr.height.toFixed(2),
+                    lineBox: +lineBox.toFixed(2),
+                    cap: +parseFloat(getComputedStyle(b).maxWidth).toFixed(2),
+                    hasImg: !!i.querySelector('img'),
+                };
+            });
+        });
+
+        const LONG = 'this-is-a-very-long-subdomain-name-for-truncation-testing.example-for-ellipsis.co.uk';
+        check('all four pills rendered', m.length === 4, JSON.stringify(m.map(x => x.text)));
+        check('the pills are the four intended shapes', m.length === 4
+              && m[0].text === 'glama.ai' && m[1].text === 'glama.ai'
+              && m[2].text === 'unknown' && m[3].text === LONG,
+              JSON.stringify(m.map(x => x.text.slice(0, 20))));
+        /* The two width measurements must agree before any of them can be used
+           as a reference. This is the guard that lets the checks below avoid a
+           hardcoded minimum. */
+        check('the two text-width measurements agree', m.length === 4
+              && m.every(x => Math.abs(x.cloneW - x.canvasW) <= 1.5),
+              JSON.stringify(m.map(x => [x.cloneW, x.canvasW])));
+        /* The bug, stated directly -- scrollWidth vs clientWidth needs no
+           measurement of the disc, so no disc cheat can satisfy it. */
+        check('the short domain is not clipped', m[0] && !m[0].clipped, JSON.stringify(m[0]));
+        check('the +N pill is not clipped either', m[1] && !m[1].clipped, JSON.stringify(m[1]));
+        check('the unresolved pill is not clipped', m[2] && !m[2].clipped, JSON.stringify(m[2]));
+        /* The label gets the width its own text measures, from both sources. */
+        check('label width matches its text (clone)', m.length === 4
+              && m.slice(0, 3).every(x => Math.abs(x.labelW - x.cloneW) <= 1),
+              JSON.stringify(m.slice(0, 3).map(x => [x.cloneW, x.labelW])));
+        check('label width matches its text (canvas)', m.length === 4
+              && m.slice(0, 3).every(x => Math.abs(x.labelW - x.canvasW) <= 1),
+              JSON.stringify(m.slice(0, 3).map(x => [x.canvasW, x.labelW])));
+        /* And the long domain must STILL truncate: the fix widened the pill by
+           the disc, it did not remove the cap or the ellipsis. */
+        check('a genuinely long domain still truncates', m[3] && m[3].clipped === true, JSON.stringify(m[3]));
+        check('the long pill stays under the cap', m[3] && m[3].btnW <= m[3].cap + 0.5, JSON.stringify([m[3] && m[3].btnW, m[3] && m[3].cap]));
+        /* The fix must not have bought the width by deleting, inflating or
+           de-squareing the disc. */
+        check('the disc is still there', m.length === 4 && m.every(x => x.discVisible), JSON.stringify(m.map(x => [x.discW, x.discH])));
+        check('the disc is still square', m.length === 4 && m.every(x => x.offSquare <= 0.2), JSON.stringify(m.map(x => [x.discW, x.discH])));
+        check('the disc still carries the favicon', m.length === 4 && m[0].hasImg === true, JSON.stringify(m[0]));
+        check('every pill still fits one line box', m.length === 4
+              && m.every(x => Number.isFinite(x.lineBox) && x.lineBox > 0 && x.btnH <= x.lineBox + 0.5),
+              JSON.stringify(m.map(x => [x.btnH, x.lineBox])));
+    } finally { await t.close(); }
+}
+
+/* The floor's other promise: an engine without the `lh` unit (Chrome < 109,
+   Firefox < 120, Safari < 16.4) drops the whole declaration at parse time, so
+   min-height falls back to auto. That must degrade to the OLD pill -- truncated
+   but otherwise intact -- not to a broken one. Forcing `auto` is exactly what
+   such a browser ends up with, so the same invariants are asserted in the
+   degraded state: the disc stays square and the pill stays one line tall even
+   while the label is short by a disc's width. */
+console.log('\n=== WITHOUT THE FLOOR THE PILL DEGRADES GRACEFULLY ===');
+{
+    const t = await withCard('Models on glama [1].', 'light', {
+        card: {
+            urls: ['https://glama.ai/models'],
+            sources: [{ u: 'https://glama.ai/models', t: 'GLMA', s: 'The model directory.', f: '' }],
+        },
+    });
+    try {
+        await t.page.addStyleTag({ content: '.sxng-cite-icon{min-height:auto !important}' });
+        await waitDone(t.page);
+        const m = await t.page.evaluate(() => {
+            const b = document.querySelector('.sxng-cite-btn');
+            const l = b.querySelector('.sxng-cite-label');
+            const i = b.querySelector('.sxng-cite-icon');
+            const ir = i.getBoundingClientRect();
+            const host = l.closest('.sxng-md-p') || l.closest('p');
+            return {
+                minH: getComputedStyle(i).minHeight,
+                clipped: l.scrollWidth > l.clientWidth + 1,
+                offSquare: +Math.abs(ir.width - ir.height).toFixed(2),
+                discPositive: ir.width > 0 && ir.height > 0,
+                btnH: +b.getBoundingClientRect().height.toFixed(2),
+                lineBox: +parseFloat(getComputedStyle(host).lineHeight).toFixed(2),
+            };
+        });
+        check('the floor really is gone', m.minH === 'auto', m.minH);
+        /* Proof the page is genuinely in the degraded state, so the three checks
+           after it cannot pass vacuously on fixed code. */
+        check('the label truncates again', m.clipped === true, JSON.stringify(m));
+        check('the disc stays square', m.offSquare <= 0.2, JSON.stringify(m));
+        check('the disc keeps a size', m.discPositive === true, JSON.stringify(m));
+        check('the pill stays one line tall', m.btnH <= m.lineBox + 0.5, JSON.stringify(m));
+    } finally { await t.close(); }
+}
+
+/* The floor must TRACK the pill, not be a lucky constant. Every number in it
+   (1lh, 2 * 0.13rem) is derived, so doubling the page's root font size has to
+   double the disc AND still leave the short domain un-clipped. A hardcoded
+   pixel floor would either stop covering the disc at a large root (re-
+   truncating) or start inflating the pill at a small one -- both caught here.
+   This is the check the prose in cite_css.txt leans on, so it is asserted
+   rather than claimed. */
+console.log('\n=== THE FLOOR TRACKS THE ROOT FONT SIZE ===');
+{
+    /* Collect the resolved floor at three root sizes, then assert the RATIO
+       min-height / root is constant. Comparing the runs to each other is what
+       keeps this free of a hardcoded expected pixel value -- the number the
+       engine resolves is never itself the standard. */
+    const seen = [];
+    for (const rootPx of [12, 16, 24]) {
+        const t = await withCard('Models on glama [1].', 'light', {
+            card: {
+                urls: ['https://glama.ai/models'],
+                sources: [{ u: 'https://glama.ai/models', t: 'GLMA', s: 'The model directory.', f: '' }],
+            },
+        });
+        try {
+            await t.page.evaluate((px) => { document.documentElement.style.fontSize = px + 'px'; }, rootPx);
+            await waitDone(t.page);
+            await new Promise(r => setTimeout(r, 120));
+            const m = await t.page.evaluate(() => {
+                const b = document.querySelector('.sxng-cite-btn');
+                const l = b.querySelector('.sxng-cite-label');
+                const i = b.querySelector('.sxng-cite-icon');
+                const cs = getComputedStyle(l);
+                const ctx = document.createElement('canvas').getContext('2d');
+                ctx.font = cs.font;
+                if ('letterSpacing' in ctx) ctx.letterSpacing = cs.letterSpacing;
+                const ir = i.getBoundingClientRect();
+                const host = l.closest('.sxng-md-p') || l.closest('p');
+                return {
+                    textW: +ctx.measureText(l.textContent).width.toFixed(2),
+                    labelW: +l.getBoundingClientRect().width.toFixed(2),
+                    discW: +ir.width.toFixed(2), offSquare: +Math.abs(ir.width - ir.height).toFixed(2),
+                    btnH: +b.getBoundingClientRect().height.toFixed(2),
+                    lineBox: +parseFloat(getComputedStyle(host).lineHeight).toFixed(2),
+                    minH: +parseFloat(getComputedStyle(i).minHeight).toFixed(2),
+                };
+            });
+            const label = 'root ' + rootPx + 'px';
+            check(label + ': the short domain is not clipped', m.labelW >= m.textW - 1, JSON.stringify(m));
+            check(label + ': the disc is still square', m.offSquare <= 0.2, JSON.stringify(m));
+            check(label + ': the pill fits one line box', m.btnH <= m.lineBox + 0.5, JSON.stringify(m));
+            seen.push({ rootPx, minH: m.minH, discW: m.discW });
+        } finally { await t.close(); }
+    }
+    const ratios = seen.map(s => s.minH / s.rootPx);
+    /* Guard the guard: if the engine ever reports a non-numeric floor, NaN
+       comparisons are false and every Math.max/min below silently passes -- the
+       exact unreachable-pass shape this suite exists to catch. Fail loudly. */
+    const finite = seen.length === 3 && seen.every(s => Number.isFinite(s.minH) && s.minH > 0);
+    check('the floor resolved to a real length at every root', finite, JSON.stringify(seen));
+    const spread = finite ? Math.max(...ratios) - Math.min(...ratios) : Infinity;
+    /* The rem term scales exactly with the root and the lh term scales with the
+       label's line box, which itself resolves to whole pixels -- so the ratio is
+       near-constant, and only a derived floor can be. A hardcoded px floor would
+       make this spread enormous (a 20px floor gives ratios 1.67 / 1.25 / 0.83). */
+    check('the resolved floor scales with the root font size', finite && spread <= 0.12,
+          JSON.stringify(seen) + ' ratios=' + ratios.map(r => Number.isFinite(r) ? r.toFixed(3) : String(r)).join(','));
+    check('the disc itself scaled too', seen.length === 3
+          && seen.every(s => Number.isFinite(s.discW))
+          && seen[2].discW > seen[0].discW * 1.5, JSON.stringify(seen.map(s => s.discW)));
+}
+
+/* The floor is one declaration in a generated stylesheet, and the suite that
+   measures its effect would still pass if a rebuild silently dropped it (the
+   declaration is invalid-at-parse-time on an engine without `lh`, which is the
+   same geometry). Pin the shipped bytes too, so npm test -- not only the build
+   post-checks -- catches it going missing. */
+console.log('\n=== THE DISC FLOOR IS IN THE SHIPPED CSS ===');
+{
+    const floor = /\.sxng-cite-icon\s*\{[^}]*min-height:\s*calc\(\s*1lh\s*\+\s*2\s*\*\s*0\.13rem\s*\)\s*;/m.exec(ICSS);
+    check('the shipped CSS declares the disc floor', !!floor,
+          'no min-height: calc(1lh + 2 * 0.13rem) in .sxng-cite-icon');
+    const pad = /\.sxng-cite-btn\s*\{[^}]*padding:\s*0\.13rem\s+[\d.]+rem\s+0\.13rem\s+0\s*;/m.exec(ICSS);
+    check('and it still matches the pill padding-block it is derived from', !!pad,
+          'pill padding-block changed without the floor following it');
 }
 
 /* ------------------------------------------------------------ hover menu */

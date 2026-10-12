@@ -283,6 +283,14 @@ if (/\.sxng-cite-menu \{\s*position: absolute/.test(S)) bad.push('menu still abs
        line-height changed. */
     if (!/align-self:\s*stretch\s*;/.test(icon)) bad.push('.sxng-cite-icon must stretch to the flex line instead of carrying a height');
     if (!/aspect-ratio:\s*1\s*;/.test(icon)) bad.push('.sxng-cite-icon must stay square so border-radius:50% is a circle');
+    /* No hardcoded main/cross size. `min-height` is deliberately outside this
+       pattern's reach -- the disc needs a declared floor (below) to be counted
+       during the pill's intrinsic sizing, and a calc() derived from the pill's
+       own metrics is not the "hardcoded number" this rule exists to forbid. The
+       pattern is anchored at a line start with no property-name prefix, which is
+       what keeps `min-height:` from reading as `height:`; verified against both
+       directions (floor present -> passes, a bare `width:`/`height:` added at
+       any indent -> fails). */
     if (/^\s*(?:width|height)\s*:/m.test(decls(icon.replace(/\s+/g, ' ')).replace(/;/g, ';\n'))) {
         bad.push('.sxng-cite-icon must not hardcode width/height -- the disc is sized by the pill it fills');
     }
@@ -293,6 +301,28 @@ if (/\.sxng-cite-menu \{\s*position: absolute/.test(S)) bad.push('menu still abs
         bad.push('the disc must grow through the pill padding via a negative block margin');
     } else if (pad[1] !== mg[1]) {
         bad.push(`disc margin-block -${mg[1]}rem does not cancel the pill's padding-block ${pad[1]}rem (the disc would not be full height)`);
+    }
+    /* THE THIRD COPY OF THE SAME NUMBER, and the one that was missing.
+
+       With only align-self:stretch + aspect-ratio the disc contributes 0 to the
+       pill's max-content width -- aspect-ratio cannot transfer a height the
+       intrinsic pass has not resolved yet -- so the label, the sole shrinkable
+       item, loses exactly the disc's width and truncates a domain that fits.
+       Every pill on the live instance was clipped that way before this existed.
+
+       So the floor must exist AND be derived from the same metrics the disc
+       already stretches through. A hardcoded floor would survive this check and
+       silently re-truncate the moment padding or line-height moved, so the
+       number is compared against padding-block rather than merely present. What
+       this check cannot see is the 1lh term, and cite.mjs covers the gap from
+       the other side: 'THE FLOOR TRACKS THE ROOT FONT SIZE' resizes the root and
+       requires the resolved floor to scale with it, which a pixel constant
+       cannot do. */
+    const floor = /min-height:\s*calc\(\s*1lh\s*\+\s*2\s*\*\s*([\d.]+)rem\s*\)/.exec(icon);
+    if (!floor) {
+        bad.push('.sxng-cite-icon must declare min-height: calc(1lh + 2 * <padding-block>rem) -- without a declared floor the disc contributes 0 to the pill\'s intrinsic width and the label truncates by exactly the disc\'s width');
+    } else if (pad && floor[1] !== pad[1]) {
+        bad.push(`disc min-height floor uses ${floor[1]}rem but the pill's padding-block is ${pad[1]}rem -- the floor must be the pill's inner height or the label re-truncates (or the pill inflates)`);
     }
     /* The placeholder re-uses the glyph's ink rather than inventing a colour. */
     if (!/\.sxng-cite-icon\.sxng-cite-icon-plain::before\s*\{[^}]*background:\s*currentColor/.test(S)) {
