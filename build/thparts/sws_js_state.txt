@@ -21,10 +21,20 @@
                discipline the reasoning machine applies to its own tag. */
             function rsxPartialTail(s) {
                 if (!s) return 0;
-                const max = Math.min(RSX_OPEN.length - 1, RSX_CLOSE.length - 1, s.length);
+                /* What may be held is any PROPER prefix of either token, so each
+                   marker is tested against its own length. The bound used to be
+                   min(open, close) - 1, and the two markers are not the same length:
+                   the closer carries one character more than the opener. The longest
+                   partial of the longer marker was therefore never held, and printed
+                   itself into the answer -- which the boundary sweep in tests/research
+                   reproduces, and which nothing else in the suite could see because it
+                   needs exactly one specific trailing length. */
+                const max = Math.min(s.length,
+                    Math.max(RSX_OPEN.length - 1, RSX_CLOSE.length - 1));
                 for (let k = max; k > 0; k--) {
                     const tail = s.substring(s.length - k);
-                    if (RSX_OPEN.startsWith(tail) || RSX_CLOSE.startsWith(tail)) return k;
+                    if ((tail.length < RSX_OPEN.length && RSX_OPEN.startsWith(tail))
+                     || (tail.length < RSX_CLOSE.length && RSX_CLOSE.startsWith(tail))) return k;
                 }
                 return 0;
             }
@@ -124,11 +134,10 @@
                terminates. */
             function consumeResearchSpans() {
                 while (true) {
-                    /* Hold a delimiter that straddles a chunk boundary, so a half
-                       token is never mistaken for prose by either machine. */
-                    const holdNow = rsxPartialTail(streamBuffer);
-                    if (holdNow && !isResearching) return;
-
+                    /* A delimiter that straddles a chunk boundary is held back, but
+                       only from the write. Bailing out of the whole scanner instead --
+                       which is what this did -- stalled the other machine too, so a
+                       buffer whose last read ended mid-token was never drained. */
                     const rOpen = streamBuffer.indexOf(RSX_OPEN);
                     const rClose = streamBuffer.indexOf(RSX_CLOSE);
                     if (rOpen === -1 && rClose === -1) {
@@ -145,15 +154,21 @@
                         return;
                     }
 
-                    /* Defer when the reasoning machine's next marker precedes ours: it
-                       owns that text, and consuming it here would delete a thinking
-                       block that was still waiting to be rendered. */
-                    const thinkNeedle = isThinking ? __T_CLOSE__ : __T_OPEN__;
-                    const tIdx = streamBuffer.indexOf(thinkNeedle);
-                    if (tIdx !== -1) {
-                        const rIdx = rOpen !== -1 ? rOpen : rClose;
-                        if (tIdx < rIdx) return;
-                    }
+                    /* Defer only when the reasoning machine's EARLIEST marker precedes
+                       this machine's earliest one -- the mirror of the rule the
+                       reasoning machine applies to these two delimiters. The old rule
+                       compared our marker against whichever reasoning tag it happened
+                       to expect next, so when the buffer held the other one (a closing
+                       tag while it waited for an opening) the comparison used a
+                       position with no right to be in it. Both machines could then
+                       defer on the same buffer, nothing shrank, and whatever was left
+                       went out as answer text. A marker belongs to exactly one
+                       machine, so earliest-to-earliest means exactly one acts. */
+                    const thNext = Math.min(streamBuffer.indexOf(__T_OPEN__) === -1 ? Infinity : streamBuffer.indexOf(__T_OPEN__),
+                                             streamBuffer.indexOf(__T_CLOSE__) === -1 ? Infinity : streamBuffer.indexOf(__T_CLOSE__));
+                    const rsxNext = Math.min(rOpen === -1 ? Infinity : rOpen,
+                                             rClose === -1 ? Infinity : rClose);
+                    if (thNext < rsxNext) return;
 
                     if (!isResearching) {
                         if (rOpen === -1 || (rClose !== -1 && rClose < rOpen)) {

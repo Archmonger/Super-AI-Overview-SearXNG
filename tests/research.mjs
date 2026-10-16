@@ -378,7 +378,13 @@ const snapshot = () => {
     const r = await page.evaluate(snapshot);
     const pwn = await page.evaluate(() => [window.__pwned, window.__pwned2, window.__pwned3].filter(Boolean).length);
     ok(pwn === 0, 'no injected script executed', String(pwn));
-    ok(!r.blocks[0].injected, 'no foreign element inside the disclosure');
+    /* Defensive on purpose: with the stream machines dead the disclosure is simply
+       never built, and that must read as a failed assertion rather than a stack
+       trace partway through the suite -- which cost more to diagnose than it is
+       worth, and hides every case after it. */
+    ok(r.blocks.length > 0, 'the disclosure was built at all',
+        JSON.stringify(r.blocks));
+    ok(r.blocks.length === 1 && !r.blocks[0].injected, 'no foreign element inside the disclosure');
     ok(r.text.includes('Lead in.') && r.text.includes('Trailing prose.'), 'prose around the span intact');
     ok(!r.html.includes('<img src=x'), 'remote markup not parsed into the DOM');
     ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
@@ -622,6 +628,228 @@ const snapshot = () => {
     ok(!/Copy title/.test(clip || ''), 'fetched titles not copied');
     ok(!/[[\]]/.test((clip || '').replace(/\[\d/, '').replace(/ Researching| Researched/, '')) || !/research/i.test(clip || ''),
         'no research furniture copied');
+    ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
+    await browser.close();
+}
+
+/* ---------- 9. the stream ends inside a delimiter ----------
+ *
+ * A research span used to appear in the chat as raw text -- both markers, the
+ * model's chain of thought, and the span's JSON sources, printed as answer prose.
+ *
+ * The cause was the composition of the two scanners. Each owns the text up to its
+ * own marker and hands off when the other's marker comes first, so a buffer is only
+ * finished by running both until nothing shrinks. The end-of-stream path ran
+ * neither: it stripped one trailing partial tag and appended the rest to the answer.
+ * And the scanners themselves could both defer on the same buffer -- each comparing
+ * its marker against whichever tag the other was *expected* to want next -- so the
+ * buffer stopped shrinking with a whole span still in it. Which byte the kernel
+ * ended the last read on decided whether a visitor saw the furniture, which is what
+ * made the leak read as intermittent instead of broken.
+ *
+ * So the case has to END the stream inside a delimiter. A cut mid-stream is not
+ * enough and the first version of this suite proved it: it passed, green, on the
+ * broken build, because the follow-up chunk always arrived to complete the held
+ * token. Here the partial is the last byte the server writes. */
+const HOLDERS = [RESEARCH_OPEN, RESEARCH_CLOSE, THINK_OPEN, THINK_CLOSE];
+
+/* Held lengths to end on, taken from the delimiters themselves rather than typed,
+ * so a change to the tokens changes the sweep instead of silently shrinking it to
+ * nothing. */
+function heldPrefixes() {
+    const out = [];
+    for (const d of HOLDERS) {
+        for (const k of new Set([1, Math.ceil((d.length - 1) / 2), d.length - 1])) {
+            if (k > 0 && k < d.length) out.push([d, k]);
+        }
+    }
+    return out;
+}
+
+{
+    console.log('\n=== THE STREAM ENDS INSIDE A DELIMITER ===');
+    const THOUGHT_A = 'Reasoning about the quantisation question.';
+    const THOUGHT_B = 'The first search was thin, so try a narrower query.';
+    const PROLOGUE = 'Prologue that must survive.';
+    const ANSWER = 'GPTQModel targets W4A16; W4A4 needs a hybrid config.';
+    const SPAN_A = span('gptqmodel w4a4 support', { s: [SRC('https://w4a4.example/a', 'W4A4 title', 'snip')], n: 4 });
+    const SPAN_B = span('w4a4 int4 activations', { s: [SRC('https://int4.example/b', 'INT4 title', 'snip')], n: 7 });
+
+    /* Prose sits on BOTH sides of the furniture, not just after it. A machine that
+       consumes text belonging to the other one deletes a stretch of the answer, and
+       prose that only ever follows the furniture can be lost without any assertion
+       here being able to notice. */
+    const MID = 'Mid-answer prose about the activation grid.';
+    const FIRST = PROLOGUE + ' ' + THINK_OPEN + THOUGHT_A + THINK_CLOSE + SPAN_A + ' ' + MID;
+
+    /* Two orderings of the second read, because they exercise different halves of
+       the composition. `think-then-span` is what the generator actually emits, and
+       either machine order survives it. `span-then-think` is the case that decides
+       the ordering: the buffer's earliest marker is then a research one, so the
+       research scanner MUST get the first pass. Swap the two calls in drainStream
+       and the reasoning machine reaches that buffer first, reads the whole span as
+       the text preceding a thinking block, and flushes it -- markers, query and
+       source JSON -- into the answer. That is the reported bug, and it is the only
+       case that catches it: the suite stayed green through that swap until this
+       fixture was added. */
+    const SCENARIOS = [
+        ['think-then-span', THINK_OPEN + THOUGHT_B + THINK_CLOSE + SPAN_B + ANSWER,
+            'think,search,think,search'],
+        ['span-then-think', SPAN_B + THINK_OPEN + THOUGHT_B + THINK_CLOSE + ANSWER,
+            'think,search,search,think'],
+    ];
+    /* The generator-realistic ordering, reused by the cases below. */
+    const SECOND = SCENARIOS[0][1];
+
+    /* Two reads, with a pause between them standing in for the seconds a search
+       takes: the first read is rendered, then the second arrives carrying the rest
+       of the furniture and the answer -- and the stream's last byte is half a
+       delimiter. The pause is not decoration. Without a rendered frame in between,
+       the two reads land in one buffer and the leak cannot happen: the first version
+       of this case shipped green against the broken build until the pause was added. */
+    const flat = (s) => (s || '').replace(/\s+/g, ' ').trim();
+    const browser = await puppeteer.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    try {
+        const cases = heldPrefixes();
+        ok(cases.length >= 8, 'the sweep has cases to run', `${cases.length} cut points`);
+
+        for (const [name, second, kinds] of SCENARIOS) {
+          for (const [d, k] of cases) {
+            const chunks = [FIRST, PAUSE, second + d.slice(0, k)];
+            const srv = serve({ chunks, delay: 1 });
+            await new Promise(r => srv.listen(0, '127.0.0.1', r));
+            const page = await browser.newPage();
+            const errors = [];
+            page.on('pageerror', e => errors.push(String(e)));
+            await page.setViewport({ width: 1100, height: 900 });
+            await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}`,
+                { waitUntil: 'domcontentloaded' });
+            await page.waitForFunction(() => {
+                const el = document.getElementById('sxng-stream-data');
+                return !!(el && !el.querySelector('.sxng-cursor') && el.childElementCount > 0);
+            }, { timeout: 15000 }).catch(() => {});
+            await new Promise(r => setTimeout(r, 200));
+            const r = await page.evaluate(snapshot);
+            await page.close();
+            srv.close();
+
+            const text = flat(r.text);
+            const where = `${name}, stream ends ${k} into ${JSON.stringify(d)}`;
+            const furniture = HOLDERS.filter((t) => text.includes(t));
+            ok(furniture.length === 0, `no control marker reaches the page (${where})`,
+                furniture.join(',') + ' :: ' + text.slice(0, 120));
+            ok(!/"s":\s*\[/.test(text) && !/W4A4 title|INT4 title|w4a4 int4 activations/.test(text),
+                `no span payload reaches the page (${where})`, text.slice(0, 120));
+            /* The pill is collapsed, so a rung body is absent from innerText: an
+               occurrence of either thought here means it landed in the prose. */
+            ok(!text.includes(THOUGHT_A) && !text.includes(THOUGHT_B),
+                `chain of thought stays out of the prose (${where})`, text.slice(0, 120));
+            ok(!text.includes(d.slice(0, k)),
+                `the abandoned half token is not printed (${where})`, text.slice(0, 120));
+
+            /* The positive half, without which all of the above is satisfiable by
+               throwing the residue away: everything that arrived COMPLETE must have
+               rendered, and each completed span must have adopted its sources. */
+            ok(text.includes(flat(PROLOGUE)) && text.includes(flat(MID)),
+                `the prose on both sides of the furniture renders (${where})`, text.slice(0, 60));
+            ok(text.includes('GPTQModel targets W4A16') && text.includes('hybrid config'),
+                `the answer renders whole (${where})`, text.slice(0, 120));
+            ok(r.rungs.map((x) => x.kind).join(',') === kinds,
+                `all four rungs were built in order (${where})`,
+                r.rungs.map((x) => x.kind).join(',') + ' vs ' + kinds);
+            const adopted = r.rungs.filter((x) => /Added 1 source/.test(x.body || '')).length;
+            ok(adopted === 2, `both completed spans adopted their sources (${where})`,
+                String(adopted));
+            ok(errors.length === 0, `no page errors (${where})`, errors.slice(0, 2).join('|'));
+          }
+        }
+    } finally {
+        await browser.close();
+    }
+
+    /* A trailing partial can hide a shorter one: dropping the held run of
+       "ab[[sxng[[sx" leaves "ab[[sxng", itself a held run. One pass of the strip
+       prints the remainder, so the strip runs to a fixed point. Both delimiters
+       start with the same two characters, which is what lets them stack. */
+    {
+        console.log('\n=== STACKED TRAILING PARTIALS ===');
+        const browser2 = await puppeteer.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+        try {
+            for (const stack of [RESEARCH_OPEN.slice(0, 4) + RESEARCH_OPEN.slice(0, 2),
+                                 RESEARCH_OPEN.slice(0, 2) + RESEARCH_OPEN.slice(0, 1),
+                                 RESEARCH_OPEN.slice(0, 6) + THINK_OPEN.slice(0, 3),
+                                 RESEARCH_OPEN.slice(0, 4) + RESEARCH_CLOSE.slice(0, 3)]) {
+                const srv = serve({ chunks: [FIRST, PAUSE, SECOND + stack], delay: 1 });
+                await new Promise(r => srv.listen(0, '127.0.0.1', r));
+                const page = await browser2.newPage();
+                await page.setViewport({ width: 1100, height: 900 });
+                await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}`,
+                    { waitUntil: 'domcontentloaded' });
+                await page.waitForFunction(() => {
+                    const el = document.getElementById('sxng-stream-data');
+                    return !!(el && !el.querySelector('.sxng-cursor') && el.childElementCount > 0);
+                }, { timeout: 15000 }).catch(() => {});
+                await new Promise(r => setTimeout(r, 200));
+                const r = await page.evaluate(snapshot);
+                await page.close();
+                srv.close();
+                const text = flat(r.text);
+                ok(!text.includes(stack) && !text.includes('[' + '[sxng') && !/<\/?th?$/m.test(text),
+                    `stacked partial ${JSON.stringify(stack)} is not printed`, text.slice(-80));
+                ok(text.includes('GPTQModel targets W4A16') && text.includes(flat(MID)),
+                    `the answer survives stacked partial ${JSON.stringify(stack)}`, text.slice(0, 120));
+            }
+        } finally {
+            await browser2.close();
+        }
+    }
+
+    /* The same holds must not eat ordinary prose. '[' and '<' are legitimate last
+       characters of an answer, and each is the first character of a delimiter. */
+    {
+        console.log('\n=== PROSE ENDING IN A DELIMITER-SHAPED CHARACTER ===');
+        for (const tail of ['[', '[[', '<', '</', 'a <', 'x [1']) {
+            const srv = serve({ chunks: [FIRST + ' ' + tail], delay: 1 });
+            await new Promise(r => srv.listen(0, '127.0.0.1', r));
+            const browser3 = await puppeteer.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+            const page = await browser3.newPage();
+            await page.setViewport({ width: 1100, height: 900 });
+            await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}`,
+                { waitUntil: 'domcontentloaded' });
+            await new Promise(r => setTimeout(r, 400));
+            const r = await page.evaluate(snapshot);
+            await page.close();
+            await browser3.close();
+            srv.close();
+            const text = flat(r.text);
+            ok(text.includes(flat(PROLOGUE)) && text.includes(flat(MID)),
+                `prose is whole when the stream ends on ${JSON.stringify(tail)}`, text.slice(0, 100));
+        }
+    }
+}
+
+/* ---------- 10. a stream that stops mid-span invents nothing ---------- */
+{
+    console.log('\n=== END OF STREAM INSIDE AN OPEN SPAN ===');
+    /* Opener + query + half a payload and no closer: what a search leaves behind
+       when the generator dies partway. The furniture must go, whole -- and no
+       source may be adopted from a payload that never finished. */
+    const chunks = [
+        THINK_OPEN + 'Thinking before the search.' + THINK_CLOSE,
+        'Answer prose. ' + THINK_OPEN + 'Thinking queued behind the span.' + THINK_CLOSE
+            + RESEARCH_OPEN + 'query that never completes\n{"s": [{"u": "https://never.example/x"',
+    ];
+    const { page, errors, browser } = await load(serve({ chunks }), settled);
+    const r = await page.evaluate(snapshot);
+    const furniture = HOLDERS.filter((t) => r.text.includes(t));
+    ok(furniture.length === 0, 'no marker from the abandoned span is visible',
+        furniture.join(',') + ' :: ' + r.text.slice(0, 160));
+    ok(!/never\.example|query that never completes/.test(r.text),
+        'the abandoned query and its partial source are not shown', r.text.slice(0, 160));
+    ok(r.text.includes('Answer prose.'), 'the prose that did arrive is kept', r.text.slice(0, 120));
+    ok(r.rungs.map((x) => x.body || '').join(' ').indexOf('Added 1 source') === -1,
+        'no sources are invented from an unfinished payload',
+        JSON.stringify(r.rungs.map((x) => x.body)));
     ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
     await browser.close();
 }

@@ -4521,10 +4521,20 @@ FRONTEND_JS_TEMPLATE = r"""
                discipline the reasoning machine applies to its own tag. */
             function rsxPartialTail(s) {
                 if (!s) return 0;
-                const max = Math.min(RSX_OPEN.length - 1, RSX_CLOSE.length - 1, s.length);
+                /* What may be held is any PROPER prefix of either token, so each
+                   marker is tested against its own length. The bound used to be
+                   min(open, close) - 1, and the two markers are not the same length:
+                   the closer carries one character more than the opener. The longest
+                   partial of the longer marker was therefore never held, and printed
+                   itself into the answer -- which the boundary sweep in tests/research
+                   reproduces, and which nothing else in the suite could see because it
+                   needs exactly one specific trailing length. */
+                const max = Math.min(s.length,
+                    Math.max(RSX_OPEN.length - 1, RSX_CLOSE.length - 1));
                 for (let k = max; k > 0; k--) {
                     const tail = s.substring(s.length - k);
-                    if (RSX_OPEN.startsWith(tail) || RSX_CLOSE.startsWith(tail)) return k;
+                    if ((tail.length < RSX_OPEN.length && RSX_OPEN.startsWith(tail))
+                     || (tail.length < RSX_CLOSE.length && RSX_CLOSE.startsWith(tail))) return k;
                 }
                 return 0;
             }
@@ -4615,11 +4625,10 @@ FRONTEND_JS_TEMPLATE = r"""
                terminates. */
             function consumeResearchSpans() {
                 while (true) {
-                    /* Hold a delimiter that straddles a chunk boundary, so a half
-                       token is never mistaken for prose by either machine. */
-                    const holdNow = rsxPartialTail(streamBuffer);
-                    if (holdNow && !isResearching) return;
-
+                    /* A delimiter that straddles a chunk boundary is held back, but
+                       only from the write. Bailing out of the whole scanner instead --
+                       which is what this did -- stalled the other machine too, so a
+                       buffer whose last read ended mid-token was never drained. */
                     const rOpen = streamBuffer.indexOf(RSX_OPEN);
                     const rClose = streamBuffer.indexOf(RSX_CLOSE);
                     if (rOpen === -1 && rClose === -1) {
@@ -4636,15 +4645,21 @@ FRONTEND_JS_TEMPLATE = r"""
                         return;
                     }
 
-                    /* Defer when the reasoning machine's next marker precedes ours: it
-                       owns that text, and consuming it here would delete a thinking
-                       block that was still waiting to be rendered. */
-                    const thinkNeedle = isThinking ? "</think>" : "<think>";
-                    const tIdx = streamBuffer.indexOf(thinkNeedle);
-                    if (tIdx !== -1) {
-                        const rIdx = rOpen !== -1 ? rOpen : rClose;
-                        if (tIdx < rIdx) return;
-                    }
+                    /* Defer only when the reasoning machine's EARLIEST marker precedes
+                       this machine's earliest one -- the mirror of the rule the
+                       reasoning machine applies to these two delimiters. The old rule
+                       compared our marker against whichever reasoning tag it happened
+                       to expect next, so when the buffer held the other one (a closing
+                       tag while it waited for an opening) the comparison used a
+                       position with no right to be in it. Both machines could then
+                       defer on the same buffer, nothing shrank, and whatever was left
+                       went out as answer text. A marker belongs to exactly one
+                       machine, so earliest-to-earliest means exactly one acts. */
+                    const thNext = Math.min(streamBuffer.indexOf("<think>") === -1 ? Infinity : streamBuffer.indexOf("<think>"),
+                                             streamBuffer.indexOf("</think>") === -1 ? Infinity : streamBuffer.indexOf("</think>"));
+                    const rsxNext = Math.min(rOpen === -1 ? Infinity : rOpen,
+                                             rClose === -1 ? Infinity : rClose);
+                    if (thNext < rsxNext) return;
 
                     if (!isResearching) {
                         if (rOpen === -1 || (rClose !== -1 && rClose < rOpen)) {
@@ -5147,26 +5162,29 @@ FRONTEND_JS_TEMPLATE = r"""
             let renderQueued = false;
             let streamBuffer = '';
 
-            const processQueue = () => {
-                renderQueued = false;
-                if (!chunkQueue) return;
-                
-                streamBuffer += chunkQueue;
-                chunkQueue = '';
-                
-                if (streamBuffer.match(/<\/?(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/)) {
-                    return; 
-                }
-                if (rsxPartialTail(streamBuffer)) {
-                    return;
-                }
-                consumeResearchSpans();
-
+            /* The reasoning machine, hoisted out of processQueue into a named
+               function so the drain below can alternate the two machines without
+               inlining either body. Both scan one shared buffer and each owns the
+               text up to its own marker, so the pair only finishes a buffer when it
+               is run alternately until nothing shrinks -- which is what drainStream
+               does. Run one of them a fixed number of times in a fixed order instead
+               and a span can be left in the buffer to be printed as prose. */
+            const consumeReasoningSpans = () => {
                 while (true) {
                     const openIdx = streamBuffer.indexOf('<think>');
                     const closeIdx = streamBuffer.indexOf('</think>');
                     
                     if (openIdx === -1 && closeIdx === -1) break;
+
+                    /* Arbitration lives in the research scanner, not here. It would
+                       defer when a research marker precedes this machine's earliest
+                       one -- but the drain calls the research scanner first on every
+                       pass, so by the time this runs those markers are either gone or
+                       behind the marker that just made it act. A mirrored rule here was
+                       measured unreachable (deleting it left the whole boundary sweep
+                       green) and so does not belong in a parsing boundary. If the
+                       machines are ever reordered, the rule goes in drainStream, where
+                       the ordering actually lives. */
 
                     if (!isThinking) {
                         if (openIdx !== -1 && (closeIdx === -1 || openIdx < closeIdx)) {
@@ -5215,9 +5233,54 @@ FRONTEND_JS_TEMPLATE = r"""
                         }
                     }
                 }
+            };
 
-                consumeResearchSpans();
-                if (streamBuffer.length > 0 && !isResearching) {
+            /* Length of the trailing run that could still grow into a reasoning
+               marker. A network read ends wherever the kernel likes, so a marker can
+               arrive in pieces, and half a token is not prose. Derived from the same
+               pattern the hold below uses, so the two cannot disagree about what a
+               held token looks like. */
+            function thPartialTail(s) {
+                if (!s) return 0;
+                const m = s.match(/<\/?(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/);
+                return m ? m[0].length : 0;
+            }
+
+            /* Drain the buffer by running both machines until it stops shrinking.
+               Neither can finish a buffer alone -- each defers to the other whenever
+               the other's earliest marker comes first, and returning on that rule
+               leaves its own work still queued. Running them to a fixed point is the
+               only way a buffer is ever actually finished.
+
+               Every pass that acts removes a whole marker, so the loop terminates on
+               its own; the cap is a hang guard, not a limit on how much a stream may
+               carry, and this runs inside the page's own frame callback. */
+            const drainStream = () => {
+                for (let sxngPass = 0; sxngPass < 200; sxngPass++) {
+                    const sxngBefore = streamBuffer.length;
+                    consumeResearchSpans();
+                    consumeReasoningSpans();
+                    if (streamBuffer.length === sxngBefore) break;
+                }
+            };
+
+            const processQueue = () => {
+                renderQueued = false;
+                if (!chunkQueue) return;
+                
+                streamBuffer += chunkQueue;
+                chunkQueue = '';
+                
+                drainStream();
+
+                /* Hold back only the flush, never the machines. This used to be an
+                   early return at the top of the function, which skipped the scanners
+                   as well as the write -- so a read that happened to end inside a
+                   delimiter left a complete control span sitting in the buffer, and
+                   whatever ran next on that buffer decided whether the visitor read it
+                   as answer prose. Holding the write is enough on its own. */
+                if (streamBuffer.length > 0 && !thPartialTail(streamBuffer)
+                        && !rsxPartialTail(streamBuffer) && !isResearching) {
                     /* !isResearching: the residue here is what the scanner held back
                        because it might still grow into the closer. It belongs in
                        neither the answer nor the disclosure body. */
@@ -5267,19 +5330,44 @@ FRONTEND_JS_TEMPLATE = r"""
             }
             
             if (streamBuffer.length > 0) {
-                streamBuffer = streamBuffer.substring(0, streamBuffer.length - rsxPartialTail(streamBuffer));
-                streamBuffer = streamBuffer.replace(/<\/?(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/, '');
-                consumeResearchSpans();
-                if (streamBuffer.length > 0 && !isResearching) {
-                    /* !isResearching: the residue here is what the scanner held back
-                       because it might still grow into the closer. It belongs in
-                       neither the answer nor the disclosure body. */
+                /* End of stream. Nothing can arrive to complete a held delimiter now,
+                   so a trailing partial comes off rather than being printed, and what
+                   is left is routed to the disclosure or the answer.
+
+                   This path used to append the buffer straight to the answer without
+                   running either machine, which is how a finished control span --
+                   markers, query, chain of thought and source JSON included -- could
+                   surface as answer prose. The machines themselves are not run here:
+                   processQueue is the only writer to this buffer and it drains on
+                   every frame, so by this point the only thing that can remain is the
+                   trailing run it deliberately held back. A drain call and a "drop any
+                   marker left" scrub both lived here, and both were deleted after
+                   mutation showed them unreachable -- deleting either left the whole
+                   suite, boundary sweep included, green. Dead code at a parsing
+                   boundary reads as coverage and earns none. See build/sws_js_apply.
+
+                   Stripped to a fixed point, because removing one trailing partial can
+                   expose a shorter one: "ab[[sxng[[sx" ends in a held run, and dropping
+                   it leaves "ab[[sxng", which is a held run of its own. A single pass
+                   would print the remainder. The cap is a formality -- every pass that
+                   acts shortens the string. */
+                for (let sxngStrip = 0; sxngStrip < 32; sxngStrip++) {
+                    const sxngHold = Math.max(thPartialTail(streamBuffer),
+                                              rsxPartialTail(streamBuffer));
+                    if (!sxngHold) break;
+                    streamBuffer = streamBuffer.substring(0, streamBuffer.length - sxngHold);
+                }
+                if (streamBuffer.length > 0) {
                     if (isThinking && thoughtDiv) {
                         thoughtDiv.textContent += streamBuffer;
                     } else {
                         buffer += streamBuffer;
                         collectedResponse += streamBuffer;
                     }
+                    /* Cleared because it has been written. A frame callback can still
+                       be queued when the stream ends, and processQueue would otherwise
+                       run over text the answer already holds. */
+                    streamBuffer = '';
                 }
             }
             
