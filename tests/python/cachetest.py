@@ -91,6 +91,23 @@ check("accept stop", c.put("q4", "all", "a completed answer", "stop") is True)
 check("accept missing reason", c.put("q5", "all", "no reason given", None) is True)
 check("refused keys really absent", c.get("q2", "all") is None and c.get("q3", "all") is None)
 
+# --- stored text is trimmed ------------------------------------------
+# One row per question is shared by every visitor, so it has to be the same text
+# whoever generated it. The stream emits reasoning markers padded with newlines
+# and the scrubber leaves that padding, so an untrimmed thinking row would differ
+# from a plain one by leading blank lines. Trimming happens after the gates, so
+# "refuse whitespace" above still has to refuse.
+check("padded answer stores trimmed",
+      c.put("pad q", "all", "\n\n\n  real answer  \n\n") is True
+      and c.get("pad q", "all")["answer"] == "real answer",
+      repr(c.get("pad q", "all")["answer"]))
+check("whitespace-only is still refused, not stored as empty",
+      c.put("pad empty", "all", "\n\t \n") is False and c.get("pad empty", "all") is None)
+check("internal blank lines survive, only the edges are trimmed",
+      c.put("pad mid", "all", "  first\n\nsecond  ") is True
+      and c.get("pad mid", "all")["answer"] == "first\n\nsecond",
+      repr(c.get("pad mid", "all")["answer"]))
+
 # --- overwrite (regeneration) ----------------------------------------
 c.put("regen q", "all", "FIRST answer")
 c.put("regen q", "all", "SECOND answer after regenerate")

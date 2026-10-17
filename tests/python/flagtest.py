@@ -73,8 +73,8 @@ def need(name):
 
 
 _raw_build = need("reasoning_request_body")
-_raw_expected = need("reasoning_expected")
 _raw_resolve = need("resolve_thinking_effort")
+_raw_cache = need("AnswerCache")
 
 
 # Thin dispatchers so every call site stays readable while an absent helper turns
@@ -83,12 +83,51 @@ def build(extra_body, effort):
     return call(_raw_build, extra_body, effort)
 
 
-def expected(effort):
-    return call(_raw_expected, effort)
-
-
 def resolve(cookie_value, default):
     return call(_raw_resolve, cookie_value, default)
+
+
+def door_params(name):
+    """Parameter names of AnswerCache.get/put, or MISSING when the class is absent.
+
+    Used to assert the doors take no reasoning preference. Signature rather than
+    behaviour: calling get() with an extra positional argument cannot distinguish
+    "the veto is gone" from "the veto exists and this input did not trip it", and a
+    method that later grew **kwargs would make such a test pass while broken.
+    """
+    import inspect
+    if _raw_cache is MISSING:
+        return MISSING
+    try:
+        return list(inspect.signature(getattr(_raw_cache, name)).parameters)
+    except (TypeError, ValueError, AttributeError):
+        return MISSING
+
+
+def mk_cache():
+    """A throwaway AnswerCache on its own temp database.
+
+    A fresh file per assertion, not one shared store: rows are keyed by
+    (query, lang), so a shared database lets one assertion's write satisfy
+    another's read and report a pass for the wrong reason.
+    """
+    if _raw_cache is MISSING:
+        return MISSING
+    import tempfile
+    d = tempfile.mkdtemp(prefix="sxng-flag-")
+    return _raw_cache(os.path.join(d, "answers.sqlite3"), ttl_sec=3 * 86400.0,
+                      max_rows=5000, enabled=True)
+
+
+def cache_put(answer, finish_reason=None, query="k", lang="en"):
+    """Store through a fresh cache and report what put() returned, never raise."""
+    con = mk_cache()
+    if con is MISSING or _raw_cache is MISSING:
+        return MISSING
+    try:
+        return _raw_cache.put(con, query, lang, answer, finish_reason)
+    except Exception as exc:
+        return '<<raised %s>>' % type(exc).__name__
 
 
 EFFORTS = ns.get("THINKING_EFFORTS", ())
@@ -241,21 +280,31 @@ for e in EFFORTS:
     ck("%s: writing through does not reach the operator body" % e,
        json.dumps(REAL, sort_keys=True) == snapshot, list(REAL.keys()))
 
-print("--- which answers may take part in the shared cache ---")
-# reasoning_expected(effort) means "this visitor asked the model to think", and is
-# fed to cache.get/put as the `thinking` argument, where True means REFUSE the
-# store. So cacheable == not expected -- two negations that are easy to get
-# backwards (this test had them inverted on first draft), hence asserting the
-# predicate and the cache consequence separately for every value.
-for e in EFFORTS + ("bogus",):
-    asked = expected(e)
-    ck("%s: asked=%s means cacheable=%s" % (e, asked, not asked),
-       isinstance(asked, bool) and asked == (e in ("low", "medium", "high")))
-ck("the default configuration never disables caching",
-   expected(DEFAULT) is False, "if unset meant thinking, every answer would bypass the store")
-ck("only an explicit effort bypasses the store",
-   [e for e in EFFORTS if expected(e)] == ["low", "medium", "high"],
-   [e for e in EFFORTS if expected(e)])
+print("--- the cache doors take no reasoning preference ---")
+# The veto these assertions replaced was the bug: get()/put() refused a visitor
+# whose cookie asked the model to think, so turning the control on silently
+# disabled the cache for that visitor's every future question -- while the rows it
+# withheld held prose, the chain of thought having been stripped at the writer.
+# Asserted as signatures, not behaviour, for the reason in door_params().
+for door in ('get', 'put'):
+    params = door_params(door)
+    ck("%s() exists and takes no thinking argument" % door,
+       isinstance(params, list) and 'thinking' not in params, params)
+ck("the veto's predicate is gone, so it cannot be reattached by one call site",
+   ns.get('reasoning_expected') is None, sorted(k for k in ns if 'expected' in k))
+ck("nothing in the shipped source asks the effort whether to cache",
+   'thinking_expected' not in src and not re.search(
+       r'self\.cache\.get\(q, lang,\s*reasoning_expected', src),
+   'a cache door is still handed the effort')
+# Content, not the reader, is what keeps a row out. These are the only refusals
+# that remain, and each is load-bearing.
+ck("an empty answer is refused", cache_put("") is False)
+ck("an upstream error notice is refused",
+   cache_put("\u26a0\ufe0f API error 500") is False)
+ck("a truncated finish reason is refused",
+   cache_put("a real answer", "length") is False)
+ck("the same text with no finish reason is stored",
+   cache_put("a real answer") is True)
 
 print("--- cookie resolution ---")
 ck("a known cookie wins over the default", resolve("high", "none") == "high")

@@ -104,21 +104,12 @@ def resolve_thinking_effort(cookie_value, default):
     return default if default in THINKING_EFFORTS else THINKING_EFFORT_DEFAULT
 
 
-def reasoning_expected(effort):
-    """True when this visitor explicitly asked the model to think.
-
-    Drives one decision only: whether the answer takes part in the shared cache.
-    A visitor who asked for a chain of thought is not served a plain row cached by
-    somebody who did not -- that mismatch is what made the old toggle look dead --
-    and their answer is never stored either, because the replay path draws text
-    through the markdown renderer, which knows nothing about the markers and would
-    print them as literal markup.
-
-    ``unset`` is deliberately cacheable. It means "the operator's LLM_EXTRA_BODY
-    decides", so the plugin cannot know whether the model will think; refusing to
-    cache those would silently empty the store for the default configuration,
-    which is the common case. What must never be stored is a chain of thought, and
-    that is enforced unconditionally instead: :func:`strip_reasoning_spans` removes
-    it at the writer and :func:`reasoning_is_storable` refuses it at the door.
-    """
-    return effort in ('low', 'medium', 'high')
+# reasoning_expected() used to live here.  It answered "did this visitor ask the
+# model to think", and its only caller handed the answer to AnswerCache.get/put as
+# a veto on the shared store.  That veto was the bug: it withheld prose rows that
+# contained no reasoning at all, so a visitor who turned the control on lost every
+# cache hit, silently and permanently.  The predicate is gone rather than kept for
+# later -- a helper whose sole consumer was a defect is an invitation to reattach
+# the defect, and build/th_apply4.mjs fails the build if anything reads the effort
+# at a cache door again.  Ask the same question inline if it is ever genuinely
+# needed: resolve_thinking_effort(...) in ('low', 'medium', 'high').

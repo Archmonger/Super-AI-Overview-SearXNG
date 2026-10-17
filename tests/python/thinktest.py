@@ -7,11 +7,11 @@ SearXNG app, engines and babel):
         /usr/local/searxng/.venv/bin/python3 /tmp/thinktest.py /tmp/cand.py
 
 This suite boots the plugin itself, so it is the only place the environment
-surface is checked: the defaults, the removals, and the fact that the two cache
-doors and the upstream body all agree about what a visitor asked for. The pure
-mapping lives in flagtest.py, which execs the module region without booting
-SearXNG; keep new pure-function cases there and route anything needing a request,
-a cookie or the store here.
+surface is checked: the defaults, the removals, and the fact that the effort
+reaches the upstream body while the cache doors stay out of the decision
+entirely. The pure mapping lives in flagtest.py, which execs the module region
+without booting SearXNG; keep new pure-function cases there and route anything
+needing a request, a cookie or the store here.
 
 Marker literals are never written in this file. The emitter's pair is recovered
 from the plugin's own syntax tree, so these tests cannot drift away from it and
@@ -322,19 +322,45 @@ def cached_get(client, query, lang):
     return r.status_code, r
 
 
-def answer_of(query, lang, thinking=False):
+def answer_of(query, lang):
+    """Read the store directly, bypassing the HTTP route.
+
+    Takes no reasoning preference: neither cache door accepts one any more.  A
+    caller that still tries to hand one over is caught by doors_reject_preference,
+    which asserts the signature rather than trusting the call to fail quietly --
+    an extra positional argument on a method that grew a **kwargs would otherwise
+    sail through.
+    """
     try:
-        entry = plg.cache.get(query, lang, thinking)
+        entry = plg.cache.get(query, lang)
     except Exception:
         return None
     return entry['answer'] if entry else None
 
 
-def put_answer(query, lang, answer, finish_reason=None, thinking=False):
+def put_answer(query, lang, answer, finish_reason=None):
     try:
-        return plg.cache.put(query, lang, answer, finish_reason, thinking) is True
+        return plg.cache.put(query, lang, answer, finish_reason) is True
     except Exception:
         return False
+
+
+def doors_reject_preference():
+    """True when neither AnswerCache door can be handed a reasoning preference.
+
+    The old veto was a `thinking: bool` parameter on get() and put(). Asserting
+    the signature, not just behaviour: a behaviour test cannot tell "the veto is
+    gone" from "the veto exists and this input happens not to trip it".
+    """
+    import inspect
+    for name in ('get', 'put'):
+        try:
+            params = inspect.signature(getattr(m.AnswerCache, name)).parameters
+        except (TypeError, ValueError, AttributeError):
+            return False
+        if 'thinking' in params:
+            return False
+    return True
 
 
 def body_of(request):
@@ -547,16 +573,23 @@ try:
        m.REASONING_OPEN_TOKEN not in raw_n, mask(raw_n))
 
     # ====================================== 5. the shared store and the effort
-    print("=== 5. an explicit thinking answer never enters the shared cache ===")
+    # The regression this block exists to catch: an earlier build passed
+    # reasoning_expected(effort) into AnswerCache.get/put as a veto, so a visitor
+    # whose cookie asked the model to think was refused every row in the store --
+    # rows that hold prose with the chain of thought already stripped. The control
+    # then quietly cost that visitor a generation on every repeat of every
+    # question. Both doors now take no preference at all, so the assertions here
+    # are that a thinking run stores, and stores only prose.
+    print("=== 5. an explicit thinking run stores prose, and only prose ===")
+    ck("neither cache door takes a reasoning preference", doors_reject_preference())
     writes = []
     real_put = m.AnswerCache.put
     def spy_put(self, query, lang, answer, finish_reason=None, *rest, **kw):
-        # Record the preference the CALLER expressed, not what landed in the row:
-        # the refusal happens inside put(), so a passing test must show the writer
-        # was told this was a thinking run.
-        thinking = bool(rest[0]) if rest else bool(kw.get('thinking', False))
-        writes.append((query, lang, thinking))
-        return real_put(self, query, lang, answer, finish_reason, *rest, **kw)
+        # rest/kw must stay empty: a caller that still hands over a preference is
+        # the bug returning, and it has to show up as a failed assertion rather
+        # than a TypeError that aborts the run before the verdict line prints.
+        writes.append((query, lang, answer, list(rest) + sorted(kw)))
+        return real_put(self, query, lang, answer, finish_reason)
     m.AnswerCache.put = spy_put
     try:
         conn_w = FakeConn([think_round(REASON, ANSWER)])
@@ -566,14 +599,27 @@ try:
             stream_post(c, dict(BASE, q="cached-check"))
     finally:
         m.AnswerCache.put = real_put
-    ck("the writer was told this was a thinking run",
-       any(t for (_q, _l, t) in writes), writes)
-    ck("nothing was stored by that run", not [w for w in writes if not w[2]], writes)
-    ck("and the store holds no row for it",
-       answer_of("cached-check", "en-US", False) is None)
-    ck("nor one under the thinking door", answer_of("cached-check", "en-US", True) is None)
+    ck("a thinking run reached the writer", any(w[0] == "cached-check" for w in writes), writes)
+    ck("the writer was handed no reasoning preference",
+       all(not w[3] for w in writes), [w[3] for w in writes])
+    ck("and the store holds a row for it", answer_of("cached-check", "en-US") is not None)
+    # Exact equality, deliberately NOT compared through strip(). The emitter yields
+    # the markers with newlines around them and strip_reasoning_spans removes the
+    # markers but not that padding, so a thinking-generated row used to differ from
+    # a plain one by leading blank lines -- one answer, two spellings, in a store
+    # whose whole premise is that a row is the same text whoever generated it.
+    # put() trims for exactly this; a comparison through strip() could not tell.
+    ck("the stored row is the answer, not the chain of thought",
+       answer_of("cached-check", "en-US") == ANSWER,
+       mask(answer_of("cached-check", "en-US") or '')[:90])
+    ck("a thinking row is stored byte-identical to a plain one",
+       not (answer_of("cached-check", "en-US") or '').startswith("\n"),
+       repr((answer_of("cached-check", "en-US") or '')[:12]))
+    ck("no reasoning marker survives into the row",
+       OPEN not in (answer_of("cached-check", "en-US") or '')
+       and CLOSE not in (answer_of("cached-check", "en-US") or ''))
 
-    print("=== 6. the default path still caches and replays ===")
+    print("=== 6. every visitor reads the store, at any effort ===")
     ck("seeding the store works", put_answer(Q, "en-US", "CACHED PLAIN ANSWER") is True)
     code_hit, _ = cached_get(make_client(), Q, "en-US")
     ck("the row is readable with no cookie", code_hit == 200, code_hit)
@@ -581,21 +627,27 @@ try:
     ck("and with none", cached_get(make_client('none'), Q, "en-US")[0] == 200)
     for lvl in EXPLICIT:
         code_lvl, resp_lvl = cached_get(make_client(lvl), Q, "en-US")
-        ck("an explicit %s visitor is not served the plain row" % lvl,
-           code_lvl == 404, (code_lvl, resp_lvl.get_data(as_text=True)[:90]))
+        ck("an explicit %s visitor IS served the row" % lvl,
+           code_lvl == 200, (code_lvl, resp_lvl.get_data(as_text=True)[:90]))
 
-    # A thinking run must not overwrite the plain row behind it. Comparing stored
-    # text cannot prove this -- the collector strips reasoning before storing, so a
-    # wrongful write would store text identical to the plain row and every text
-    # comparison would still pass. The spy above is what makes it visible.
-    before = answer_of(Q, "en-US", False)
-    conn_x = FakeConn([think_round(REASON, ANSWER)])
+    # A thinking run overwrites the row with the same prose any run of that
+    # question produces. What must never happen is the chain of thought landing in
+    # the shared store, because renderCached() draws text through the markdown
+    # renderer, which knows nothing about the markers and would print them as
+    # literal prose to whoever asks next. So the assertion is about content, not
+    # about the row being left alone -- one row per question is the design.
+    conn_x = FakeConn([think_round(REASON, "REPLACED BY A THINKING RUN")])
     m._get_streaming_connection = lambda url: (conn_x, '/v1/chat/completions')
     m._TOOL_SUPPORT_CACHE.clear()
     with make_client('low') as c:
         stream_post(c, BASE)
-    ck("a thinking run left the shared row untouched",
-       answer_of(Q, "en-US", False) == before, (answer_of(Q, "en-US", False) or '')[:90])
+    after = answer_of(Q, "en-US") or ''
+    ck("a thinking run overwrote the row with its own prose",
+       after == "REPLACED BY A THINKING RUN", mask(after)[:90])
+    ck("and still stored no chain of thought",
+       REASON not in after and OPEN not in after, mask(after)[:90])
+    ck("the row a thinking visitor wrote is readable without the cookie",
+       cached_get(make_client(), Q, "en-US")[0] == 200)
 
     print("=== 7. a thinking answer never wears its markers into the store ===")
     streamed = OPEN + "\n" + REASON + "\n" + CLOSE + "\n\n" + ANSWER
@@ -607,7 +659,7 @@ try:
     ck("ordinary prose is untouched", m.strip_reasoning_spans("plain [1] answer") == "plain [1] answer")
     ck("text still wearing markers is refused even on the plain path",
        put_answer("marker-door", "en-US", OPEN + REASON + CLOSE + ANSWER) is False
-       and answer_of("marker-door", "en-US", False) is None)
+       and answer_of("marker-door", "en-US") is None)
 
     # ============================================= 8. the preferences dropdown
     print("=== 8. the preferences control is a five-way dropdown ===")
@@ -653,6 +705,19 @@ try:
        html_once.count('id="sxng-super-ai-overview-thinking"') == 1, html_once.count('id="sxng-super-ai-overview-thinking"'))
     ck("the change handler writes the cookie",
        'sxng_ai_thinking=' in html_once and 'addEventListener' in html_once)
+    # The dropdown's own help text is a promise to the visitor. It used to say an
+    # answer generated at an explicit level is never stored in the shared cache --
+    # which described the veto, not a protection, and it taught readers that
+    # turning the control off was how to get caching. Assert the copy no longer
+    # makes it. Scoped to the description element itself: 'shared cache' appears
+    # nowhere else on this page, so the old `split(...)[1]` slice reached into the
+    # cookie script and the assertion could never have failed for the right reason.
+    desc_at = html_p.find('id="desc_sxng_ai_thinking"')
+    desc_text = html_p[desc_at:desc_at + 700] if desc_at != -1 else ''
+    ck("the description element was found to check", desc_at != -1, html_p[:200])
+    ck("the help text makes no cache promise it cannot keep",
+       'shared cache' not in desc_text and 'never stored' not in desc_text,
+       desc_text[:300])
     ck("nothing from the request is interpolated into the markup",
        'not-a-real-effort' not in html_junk)
     # Position matters as much as presence: the row belongs under the plugin's own
@@ -664,15 +729,23 @@ try:
        -1 < anchor_at < insert_at < unrelated_at, (anchor_at, insert_at, unrelated_at))
 
     # ============================================ 9. the cache door itself
-    print("=== 9. the store refuses on both doors for an explicit effort ===")
+    # One door, one contract: the store holds prose, and the only thing that can
+    # keep a row out is the content gate. An explicit effort is a request-time
+    # property of the UPSTREAM call; it says nothing about the row.
+    print("=== 9. content, not the reader's preference, decides what is stored ===")
     probe_q = "a question asked only by this block"
     ck("a plain answer stores", put_answer(probe_q, "en-US", ANSWER) is True)
-    ck("the same question at medium reads nothing back",
-       answer_of(probe_q, "en-US", True) is None)
-    ck("and still reads normally at unset", answer_of(probe_q, "en-US", False) == ANSWER)
-    ck("a thinking answer is never written",
-       put_answer(probe_q, "en-US", REASON + ANSWER, None, True) is False
-       and answer_of(probe_q, "en-US", False) == ANSWER)
+    ck("and reads back for anyone", answer_of(probe_q, "en-US") == ANSWER)
+    ck("a thinking answer is refused for wearing its markers, not for its author",
+       put_answer(probe_q, "en-US", OPEN + REASON + CLOSE + ANSWER) is False
+       and answer_of(probe_q, "en-US") == ANSWER)
+    ck("a stripped thinking answer stores like any other",
+       put_answer(probe_q + " two", "en-US", m.strip_reasoning_spans(
+           OPEN + "\n" + REASON + "\n" + CLOSE + "\n\n" + ANSWER).strip()) is True
+       and answer_of(probe_q + " two", "en-US") == ANSWER)
+    ck("a truncated finish reason still refuses",
+       put_answer(probe_q + " three", "en-US", ANSWER, "length") is False
+       and answer_of(probe_q + " three", "en-US") is None)
 
 finally:
     m._get_streaming_connection = real_conn

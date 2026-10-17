@@ -140,12 +140,16 @@ envelope differs and support is deliberately not claimed.
 five values, defaulting to this variable, stored in a `sxng_ai_thinking` cookie.
 Consequences worth knowing:
 
-- **An answer generated at an explicit level is never written to the shared
-  cache.** The cache is shared across visitors and the replay path draws text
-  through the markdown renderer, which knows nothing about the reasoning markers --
-  a stored chain of thought would be replayed as literal prose into somebody
-  else's answer. `unset` and `none` stay fully cacheable, so the default
-  configuration is unaffected.
+- **The chain of thought is never stored; the answer is.** Stored rows hold answer
+  prose only: the writer strips reasoning spans and `AnswerCache.put()` refuses
+  anything still wearing the markers, because the replay path draws text through
+  the markdown renderer, which knows nothing about them -- a stored chain of
+  thought would be replayed as literal prose into somebody else's answer.
+  Choosing a level here does **not** opt a visitor out of the cache. An earlier
+  build refused both cache doors whenever an explicit level was in the cookie, so
+  turning thinking on silently disabled caching for that visitor's every future
+  question -- while the rows it withheld held no reasoning at all. A replayed
+  answer simply arrives without a thought disclosure.
 - **Reasoning is billed out of `LLM_MAX_RESPONSE_TOKENS`.** With thinking on, it
   competes with the answer for the same budget. Measured against a live router:
   ~3.2-3.8k characters down to 0.4-2.2k. A truncated answer ends
@@ -246,11 +250,13 @@ Default `3`.
 Default `5000`. A row cap only so an unattended instance cannot grow the file
 forever.
 
-The store refuses any answer generated at an explicit `LLM_THINKING_EFFORT` level,
-on read as well as on write, and refuses any text still carrying reasoning markers
-regardless of who asked. See the thinking section for why: the cache is shared
-between visitors and the replay path renders plain markdown, so a stored chain of
-thought would arrive as literal markup in someone else's answer.
+What keeps a row out is its content, never who asked for it. The store refuses any
+text still carrying reasoning markers regardless of who generated it, and refuses
+empty text, an upstream error notice, or a response the provider cut short. See the
+thinking section for why markers matter: the cache is shared between visitors and
+the replay path renders plain markdown, so a stored chain of thought would arrive
+as literal markup in someone else's answer. Choosing an
+`LLM_THINKING_EFFORT` does not opt a visitor out of the store.
 
 ### `LLM_CACHE_DIR`
 Default: resolved from the deployment, not from this repo. Override order is

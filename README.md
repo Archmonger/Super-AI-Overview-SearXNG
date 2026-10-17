@@ -194,9 +194,10 @@ Three interactions worth knowing before you tune anything:
   `reasoning_effort=none` plus `chat_template_kwargs.enable_thinking=false`;
   `low`/`medium`/`high` strip those keys and forward the level under both spellings
   routers use; `unset` touches nothing, leaving `LLM_EXTRA_BODY` in charge. Visitors
-  can override it per browser from the preferences page, which is why an answer
-  generated at an explicit level is never written to the shared cache -- one
-  visitor's chain of thought must not be replayed into another's answer.
+  can override it per browser from the preferences page, and it changes only what
+  the upstream is asked for: reasoning spans are stripped before anything is
+  stored, so one visitor's chain of thought cannot be replayed into another's
+  answer, and picking a level costs nobody their cache hits.
 - Thinking is only claimed for OpenAI-compatible endpoints. Gemini's streaming
   envelope is a different shape and is deliberately not covered.
 

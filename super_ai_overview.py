@@ -5587,20 +5587,24 @@ class AnswerCache:
 
     # -- api ------------------------------------------------------------
 
-    def get(self, query: str, lang: str, thinking: bool = False) -> typing.Optional[dict]:
+    def get(self, query: str, lang: str) -> typing.Optional[dict]:
         """Return the cached entry for this query/language, or None.
 
-        ``thinking`` is the caller's reasoning preference.  A thinking request
-        always gets None: the store holds plain answer text, and the replay path
-        draws text through the markdown renderer, which does not know the
-        reasoning markers -- a stored chain of thought would have appeared as
-        literal markup in the answer.  Generating for those requests is the
-        correct answer rather than a miss to be papered over.
+        Takes no reasoning preference, and that removal is the whole point of an
+        earlier design being reverted.  What the store holds is answer *prose*:
+        every writer strips the chain of thought before it can land here (see
+        ``put``), so one row is the same text whoever generated it.  The previous
+        gate refused to read that row for a visitor who had asked the model to
+        think, which bought nothing -- the withheld row was already free of
+        reasoning -- while costing that visitor a fresh GPU generation on every
+        repeat of every question, forever.  A thinking visitor served a stored
+        answer sees the prose without a thought disclosure; that is the trade, and
+        it beats an ungoverned wait that no visitor asked for.
 
         Returns None on miss, on expiry, and on any storage failure -- the
         caller treats all three identically and just generates.
         """
-        if not self.enabled or thinking:
+        if not self.enabled:
             return None
         key = cache_key(query, lang)
         if not key:
@@ -5634,8 +5638,7 @@ class AnswerCache:
             return None
 
     def put(self, query: str, lang: str, answer: str,
-            finish_reason: typing.Optional[str] = None,
-            thinking: bool = False) -> bool:
+            finish_reason: typing.Optional[str] = None) -> bool:
         """Store (or overwrite) the initial answer.  Returns True when stored.
 
         Refuses anything that is not a real answer: empty text, an upstream
@@ -5645,23 +5648,33 @@ class AnswerCache:
         provider's own verdict on how the stream ended, gathered from the
         chunks as they arrived.
 
-        ``thinking`` requests store nothing, mirroring get(): the store is a
-        plain-text answer cache and the replay path cannot draw a thought panel,
-        so a chain of thought must not be able to come back as somebody else's
-        answer prose.  Anything that still wears reasoning markers is refused for
-        the same reason even on the plain path -- the writer strips those spans,
-        so text arriving here with them intact got past a bug, which is exactly
-        when a redundant gate earns its keep.
+        Takes no reasoning preference either, mirroring get().  What arrives here
+        has already been through :func:`strip_reasoning_spans`, so a thinking run
+        and a plain run of the same question produce the same row; there is
+        nothing for a per-preference veto to protect.  What must never be stored
+        is a chain of thought, and that is enforced by content rather than by
+        caller intent: anything still wearing reasoning markers is refused
+        outright, which is a strictly stronger gate because it cannot be talked
+        past by a cookie.  Text reaching this method with markers intact got past
+        a bug at the writer, which is exactly when a redundant gate earns its keep.
 
         Stored columns: answer text plus timestamps only -- see the module
         header for why the citation URL list is deliberately not persisted.
         """
-        if not self.enabled or thinking:
+        if not self.enabled:
             return False
         if not is_storable(answer, finish_reason):
             return False
         if not reasoning_is_storable(answer):
             return False
+        # Stored trimmed, for the reason the doors no longer take a preference: a
+        # row is meant to be the one text any visitor gets for this question, and
+        # the emitter yields the reasoning markers padded with newlines. Stripping
+        # them leaves that padding behind, so a thinking-generated row would have
+        # differed from a plain one by leading blank lines -- the same answer with
+        # two spellings. The markdown renderer skips blank lines either way, so
+        # this is about the invariant rather than about what anyone can see.
+        answer = answer.strip()
         key = cache_key(query, lang)
         if not key:
             return False
@@ -5685,8 +5698,8 @@ class AnswerCache:
     def invalidate(self, query: str, lang: str) -> int:
         """Drop one entry. Used by regeneration for an explicit fresh start.
 
-        No thinking argument: a thinking answer is never stored, so there is
-        exactly one row per question to drop.
+        No reasoning argument: the store holds one prose row per question whoever
+        generated it, so there is exactly one row to drop.
         """
         if not self.enabled:
             return 0
@@ -5767,12 +5780,11 @@ def cache_key(query: str, lang: str) -> str:
     question and should not each burn a generation.  Nothing else is normalised:
     doing more (stemming, punctuation) risks answering a different question.
 
-    Deliberately has no notion of the thinking toggle: a thinking answer is never
-    stored at all (see get/put), so there is only ever one row per question.  A
-    second namespace would have bought cache hits for thinking visitors at the
-    cost of a row whose reasoning markers the replay path cannot render -- it
-    would have drawn them as literal prose.  Refusing is the honest shape until
-    that path can build a disclosure.
+    Deliberately has no notion of the thinking toggle.  Every writer strips the
+    chain of thought before it can be stored, so a row is answer prose and means
+    the same thing to every visitor: one row per question is the honest shape, and
+    keying by the reader's reasoning preference would only fragment the store into
+    rows that differ by who happened to ask first.
     """
     if not isinstance(query, str):
         return ""
@@ -6053,24 +6065,15 @@ def resolve_thinking_effort(cookie_value, default):
     return default if default in THINKING_EFFORTS else THINKING_EFFORT_DEFAULT
 
 
-def reasoning_expected(effort):
-    """True when this visitor explicitly asked the model to think.
-
-    Drives one decision only: whether the answer takes part in the shared cache.
-    A visitor who asked for a chain of thought is not served a plain row cached by
-    somebody who did not -- that mismatch is what made the old toggle look dead --
-    and their answer is never stored either, because the replay path draws text
-    through the markdown renderer, which knows nothing about the markers and would
-    print them as literal markup.
-
-    ``unset`` is deliberately cacheable. It means "the operator's LLM_EXTRA_BODY
-    decides", so the plugin cannot know whether the model will think; refusing to
-    cache those would silently empty the store for the default configuration,
-    which is the common case. What must never be stored is a chain of thought, and
-    that is enforced unconditionally instead: :func:`strip_reasoning_spans` removes
-    it at the writer and :func:`reasoning_is_storable` refuses it at the door.
-    """
-    return effort in ('low', 'medium', 'high')
+# reasoning_expected() used to live here.  It answered "did this visitor ask the
+# model to think", and its only caller handed the answer to AnswerCache.get/put as
+# a veto on the shared store.  That veto was the bug: it withheld prose rows that
+# contained no reasoning at all, so a visitor who turned the control on lost every
+# cache hit, silently and permanently.  The predicate is gone rather than kept for
+# later -- a helper whose sole consumer was a defect is an invitation to reattach
+# the defect, and build/th_apply4.mjs fails the build if anything reads the effort
+# at a cache door again.  Ask the same question inline if it is ever genuinely
+# needed: resolve_thinking_effort(...) in ('low', 'medium', 'high').
 if typing.TYPE_CHECKING:
     from searx.search import SearchWithPlugins
     from searx.extended_types import SXNG_Request
@@ -6372,10 +6375,10 @@ class SXNGPlugin(Plugin):
         ' aria-describedby="desc_sxng_ai_thinking">%s</select></div>'
         '<div class="description" id="desc_sxng_ai_thinking">'
         "How much the model may reason before answering. When it does, the answer"
-        ' shows a collapsible thought disclosure. Answers generated with an'
-        ' explicit thinking level are never stored in the shared cache, so a'
-        ' thought process cannot be replayed to someone who did not ask for'
-        ' them.</div></fieldset>'
+        ' shows a collapsible thought disclosure. The chain of thought stays out'
+        ' of stored answers, so it cannot be replayed to someone who did not ask'
+        ' for one; the answer text itself is shared, so a question somebody has'
+        ' already asked comes back quickly at any setting here.</div></fieldset>'
         '<script>(function(){'
         'var s=document.getElementById("sxng-super-ai-overview-thinking");'
         'if(!s){return;}'
@@ -6489,11 +6492,7 @@ class SXNGPlugin(Plugin):
             if not q:
                 abort(404)
 
-            # Same cookie, same default, same function as the stream path: two
-            # readings of the preference that could disagree is how this bug hid.
-            entry = self.cache.get(q, lang, reasoning_expected(
-                resolve_thinking_effort(
-                    request.cookies.get(THINKING_COOKIE), self.thinking_effort)))
+            entry = self.cache.get(q, lang)
             if not entry:
                 abort(404)
 
@@ -6625,19 +6624,17 @@ class SXNGPlugin(Plugin):
             # generators keep their closure on it.
             stream_status = {'finish_reason': None}
 
-            # Per-visitor thinking preference, resolved once. Two locals because
-            # two things are decided apart: what to ask the upstream for
-            # (thinking_effort) and whether this answer may take part in the
-            # shared cache (thinking_expected).
+            # Per-visitor thinking preference, resolved once, and it decides one
+            # thing only: what to ask the upstream for. It deliberately does NOT
+            # decide whether the answer takes part in the shared cache -- an
+            # earlier build let it do that too, and the result was that turning
+            # the control on silently disabled the cache for that visitor for
+            # every question they ever asked again. See AnswerCache.get/put.
             #
-            # Both read the same cookie with the same function as the cache route
-            # below -- two readings of the preference that could disagree is
-            # exactly how the original toggle bug hid. Plain locals: nothing
-            # rebinds them, so closure reads are safe (unlike stream_status, which
-            # the generators must mutate).
+            # Plain local: nothing rebinds it, so closure reads are safe (unlike
+            # stream_status, which the generators must mutate).
             thinking_effort = resolve_thinking_effort(
                 request.cookies.get(THINKING_COOKIE), self.thinking_effort)
-            thinking_expected = reasoning_expected(thinking_effort)
 
             if not self.api_key:
                 return Response("Missing API key or query", status=400)
@@ -7196,8 +7193,7 @@ class SXNGPlugin(Plugin):
                 if not cache_worthy:
                     return
                 try:
-                    self.cache.put(cached_query, cached_lang, text, finish_reason,
-                                   thinking_expected)
+                    self.cache.put(cached_query, cached_lang, text, finish_reason)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(f"{PLUGIN_NAME}: answer cache write failed: {exc}")
 
