@@ -21,7 +21,17 @@ export async function open(theme = 'light', answer = '', opts = {}) {
        suites that count elements are unaffected. */
     const { every = 17, delay = 5, b64 = 'eyJ0ZXN0IjoxfQ==', urlState = false, hash = '', reducedMotion = false,
             favicons = false } = opts;
-    const card = cardHtml({ context: 'ctx', urlState });
+    /* The advertised b64 option is the page's base64 context: thread it into
+       cardHtml, which injects it verbatim at b64_init (deriving it from
+       `context` only when no explicit value is given). */
+    const card = cardHtml({ context: 'ctx', urlState, b64 });
+    /* close() bookkeeping. An in-flight SSE handler is an async loop of
+       res.write + setTimeout; srv.close() neither cancels the pending timers
+       nor severs the open sockets, so without this the process would stay
+       pinned for the remainder of every stream still in flight at close. */
+    const state = { closing: false };
+    const activeRes = new Set();   // responses currently streaming
+    const pending = new Map();     // stream-delay timer id -> wake-up resolver
     const srv = http.createServer(async (req, res) => {
         const u = new URL(req.url, 'http://x');
         if (favicons && u.pathname === '/favicon_proxy') {
@@ -34,8 +44,24 @@ export async function open(theme = 'light', answer = '', opts = {}) {
         }
         if (u.pathname === '/super-ai-overview/stream') {
             res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
-            for (let i = 0; i < answer.length; i += every) { res.write(answer.slice(i, i + every)); await new Promise(r => setTimeout(r, delay)); }
-            res.end(); return;
+            activeRes.add(res);
+            let clientGone = false;
+            res.on('close', () => { clientGone = true; });
+            try {
+                for (let i = 0; i < answer.length; i += every) {
+                    if (state.closing || clientGone || !res.writable) break;
+                    res.write(answer.slice(i, i + every));
+                    await new Promise((r) => {
+                        const t = setTimeout(() => { pending.delete(t); r(); }, delay);
+                        pending.set(t, r);
+                    });
+                }
+            } catch { /* close() destroyed this response mid-write */ }
+            activeRes.delete(res);
+            if (!state.closing && !res.writableEnded && res.writable) {
+                try { res.end(); } catch {}
+            }
+            return;
         }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(wrap(card, theme));
@@ -53,7 +79,22 @@ export async function open(theme = 'light', answer = '', opts = {}) {
         await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
     }
     await page.goto(`http://127.0.0.1:${srv.address().port}/?n=${Math.random()}${hash}`, { waitUntil: 'domcontentloaded' });
-    return { page, errors, browser, port: srv.address().port, close: async () => { await browser.close(); srv.close(); } };
+    return { page, errors, browser, port: srv.address().port, close: async () => {
+        state.closing = true;
+        /* Wake every pending stream timer first: each loop iteration then
+           re-checks `closing` and breaks without writing or re-arming, so no
+           timer or socket is left pinning the event loop. */
+        for (const [t, r] of pending) { clearTimeout(t); pending.delete(t); r(); }
+        /* Sever in-flight SSE responses so their sockets cannot hold
+           srv.close()'s connection-drain wait open. */
+        for (const res of activeRes) { try { res.destroy(); } catch {} }
+        activeRes.clear();
+        const serverClosed = new Promise((r) => srv.close(r));
+        /* Also drop any remaining idle/keep-alive connection (the page's own
+           fetch, a stray curl) so close() resolves deterministically. */
+        if (typeof srv.closeAllConnections === 'function') srv.closeAllConnections();
+        await Promise.all([browser.close(), serverClosed]);
+    } };
 }
 
 /* Replace the async clipboard with a recorder so the test can assert the exact

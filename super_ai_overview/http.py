@@ -17,6 +17,12 @@ except ImportError:
 from . import logger
 from .constants import PLUGIN_NAME, STREAM_TIMEOUT_SEC
 
+# Safety ceiling for one non-streaming response body. Chat-completion JSON is
+# typically well under a megabyte; the cap exists only so a misbehaving
+# upstream cannot make the plugin buffer forever. Exceeding it is a hard
+# failure (logged, returns None), not a silent truncation.
+MAX_NONSTREAM_RESPONSE_BYTES = 64 * 1024 * 1024
+
 def _get_streaming_connection(url: str):
     parsed = urlparse(url)
     host = parsed.hostname
@@ -64,11 +70,29 @@ def _post_chat_completion(plugin, body, timeout_sec):
             headers['Authorization'] = f"Bearer {plugin.api_key}"
         conn.request("POST", path, body=json.dumps(body).encode('utf-8'), headers=headers)
         res = conn.getresponse()
-        raw = res.read(262144)
         if res.status != 200:
+            head = res.read(2048)
             logger.debug(f"{PLUGIN_NAME}: tool probe upstream {res.status}: "
-                         f"{raw[:200].decode('utf-8', errors='replace')}")
+                         f"{head[:200].decode('utf-8', errors='replace')}")
             return None
+        # Read the whole body. A single bounded read (the previous
+        # res.read(262144)) cut valid responses larger than the cap mid-JSON,
+        # and the parse failure below then looked exactly like a transport
+        # error: a complete completion was silently discarded. Loop to EOF
+        # with an explicit safety ceiling instead.
+        chunks = []
+        size = 0
+        while True:
+            chunk = res.read(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > MAX_NONSTREAM_RESPONSE_BYTES:
+                logger.warning(f"{PLUGIN_NAME}: upstream response exceeds "
+                               f"{MAX_NONSTREAM_RESPONSE_BYTES} bytes; discarding it.")
+                return None
+        raw = b"".join(chunks)
         return json.loads(raw.decode('utf-8', errors='replace'))
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"{PLUGIN_NAME}: tool probe transport error: {exc}")

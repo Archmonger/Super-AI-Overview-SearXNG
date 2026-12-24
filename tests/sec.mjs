@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { open, waitDone } from './harness.mjs';
 let pass = 0, fail = 0;
 const ok = (c, m, e = '') => { if (c) { pass++; console.log('  PASS ' + m); } else { fail++; console.log('  FAIL ' + m + (e ? ' :: ' + e : '')); } };
@@ -96,5 +98,155 @@ console.log('\n--- copy button must not be reachable as an XSS vector ---');
     ok(errors.length === 0, 'no page errors', JSON.stringify(errors.slice(0, 2)));
     await close();
 }
+// --- Token-collision parity: engine-controlled metadata must not be rewritten --
+// post_search fills FRONTEND_JS_TEMPLATE by substitution. The old chain of
+// .replace() calls let each later step rewrite token-like text inside values
+// already substituted: a result title carrying the literal "__JS_Q__" (page
+// metadata an attacker controls on any indexed page) corrupted the JSON string
+// it had been embedded into, and the whole inline script died on a syntax
+// error -- the card ships display:none and is only revealed by that script.
+// The fixture drives the real post_search() with such metadata and asserts the
+// delivered script keeps it verbatim and parses.
+console.log('\n--- delivered script: token-like result metadata stays verbatim ---');
+{
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+    const TOKEN_COLLISION_FIXTURE = `
+import os, subprocess, sys, tempfile, types
+
+REPO = os.environ['SXA_REPO']
+
+class _Answer:
+    def __init__(self, answer=''): self.answer = answer
+
+class _Types:
+    Answer = _Answer
+
+class _AnswerList:
+    def __init__(self): self.items = []
+    def add(self, a): self.items.append(a)
+    def __iter__(self): return iter(self.items)
+    def __bool__(self): return bool(self.items)
+
+class EngineResults:
+    def __init__(self): self.types = _Types(); self.answers = _AnswerList()
+
+# post_search imports flask/searx at module scope; stub the minimum it touches.
+flask_mod = types.ModuleType('flask')
+flask_mod.request = None
+flask_mod.url_for = lambda *a, **k: ''
+searx_mod = types.ModuleType('searx')
+rt_mod = types.ModuleType('searx.result_types')
+rt_mod.EngineResults = EngineResults
+sys.modules.setdefault('flask', flask_mod)
+sys.modules.setdefault('searx', searx_mod)
+sys.modules.setdefault('searx.result_types', rt_mod)
+sys.path.insert(0, REPO)
+from super_ai_overview.search import SearchMixin
+
+class FakeLog:
+    def __init__(self): self.errors = []
+    def debug(self, *a, **k): pass
+    def info(self, *a, **k): pass
+    def warning(self, *a, **k): pass
+    def error(self, msg, *a, **k): self.errors.append(str(msg))
+
+class FakeSearch(SearchMixin):
+    def __init__(self):
+        self.max_results_in_context = 10
+        self.question_mark_required = False
+        self.active = True
+        self.api_key = 'test-api-key'
+        self.allowed_tabs = {'general'}
+        self.secret = 'test-secret'
+        self.log = FakeLog()
+
+class FakeRequest:
+    headers = {}
+    form = {}
+    script_root = ''
+
+class FakeSearchQuery:
+    query = 'aurora borealis'
+    lang = 'en-US'
+    pageno = 1
+    categories = {'general'}
+
+class FakeContainer:
+    def __init__(self, results):
+        self._results = results
+        self.infoboxes = []
+        self.answers = _AnswerList()
+        self.unresponsive_engines = []
+    def get_ordered_results(self):
+        return self._results
+
+class FakeSearchObj:
+    def __init__(self, results):
+        self.search_query = FakeSearchQuery()
+        self.result_container = FakeContainer(results)
+
+def build_script(meta):
+    fake = FakeSearch()
+    search = FakeSearchObj([meta])
+    fake.post_search(FakeRequest(), search)
+    if fake.log.errors:
+        print('FAIL post_search swallowed an exception: %s' % fake.log.errors)
+        sys.exit(1)
+    html = search.result_container.answers.items[0].answer
+    _pre, rest = html.split('<script>', 1)
+    return rest[:rest.rindex('</script>')]
+
+CASES = [
+    ('title __JS_Q__',
+     {'title': 'Aurora __JS_Q__ guide', 'content': 'x', 'url': 'https://example.com/aurora'},
+     'Aurora __JS_Q__ guide'),
+    ('title __B64_CONTEXT__',
+     {'title': 'Aurora __B64_CONTEXT__ guide', 'content': 'x', 'url': 'https://example.com/aurora'},
+     'Aurora __B64_CONTEXT__ guide'),
+    ('title __RESEARCH_OPEN__',
+     {'title': 'Aurora __RESEARCH_OPEN__ guide', 'content': 'x', 'url': 'https://example.com/aurora'},
+     'Aurora __RESEARCH_OPEN__ guide'),
+    ('title __RESEARCH_CLOSE__',
+     {'title': 'Aurora __RESEARCH_CLOSE__ guide', 'content': 'x', 'url': 'https://example.com/aurora'},
+     'Aurora __RESEARCH_CLOSE__ guide'),
+    ('url __JS_SOURCES__',
+     {'title': 'Aurora guide', 'content': 'x', 'url': 'https://example.com/__JS_SOURCES__'},
+     'https://example.com/__JS_SOURCES__'),
+]
+
+rc = 0
+for name, meta, verbatim in CASES:
+    script = build_script(meta)
+    problems = []
+    if verbatim not in script:
+        problems.append('metadata not verbatim in the delivered script')
+    with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False) as f:
+        f.write(script)
+        path = f.name
+    try:
+        p = subprocess.run(['node', '--check', path], capture_output=True, text=True)
+        if p.returncode != 0:
+            problems.append('node --check failed: ' + ((p.stderr.strip().splitlines() or ['?'])[0])[:140])
+    finally:
+        os.unlink(path)
+    if problems:
+        rc = 1
+        print('FAIL %s: %s' % (name, '; '.join(problems)))
+    else:
+        print('OK %s' % name)
+sys.exit(rc)
+`;
+    const r = spawnSync('python3', ['-'], {
+        input: TOKEN_COLLISION_FIXTURE,
+        encoding: 'utf8',
+        env: { ...process.env, SXA_REPO: repoRoot },
+    });
+    const lines = `${r.stdout || ''}${r.stderr || ''}`.trim().split('\n').filter(Boolean);
+    for (const l of lines) console.log('  ' + l);
+    ok(r.status === 0 && lines.length === 5 && lines.every(l => l.startsWith('OK ')),
+        'token collision: token-like result metadata survives payload substitution verbatim and the delivered script parses',
+        'rc=' + r.status);
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

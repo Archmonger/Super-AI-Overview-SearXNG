@@ -14,7 +14,7 @@ import http from 'http';
 import fs from 'fs';
 import puppeteer from 'puppeteer';
 import { cardHtml, SRC } from './parts.mjs';
-import { wrap, collapsedClampPx } from './harness.mjs';
+import { wrap, collapsedClampPx, breakSecureContext } from './harness.mjs';
 
 /* Wait for the stub to record N requests, not for a DOM sign.
    handleAction() appends the user bubble SYNCHRONOUSLY and only then awaits the
@@ -690,6 +690,252 @@ console.log('\n=== 8. CACHED RENDER: SAME CLAMP AND ROW CONTRACT ===');
     ok('no page errors (warm)', s2.errors.length === 0, JSON.stringify(s2.errors.slice(0, 2)));
     await s.close();
     await s2.close();
+}
+
+/* ------------------------- 9. the edit pencil survives a Regenerate that
+   wiped an open editor. btn-regen rewrites #sxng-stream-data, destroying the
+   edited row with it; if the handler does not reset editState first, the
+   stale editState.open makes beginEdit()'s first guard reject every later
+   pencil click and "edit a sent message" is dead for the whole page. */
+console.log('\n=== 9. EDIT PENCIL SURVIVES REGENERATE ===');
+{
+    const s = await scenario({ collapsed: false, answers: [LONG, LONG, LONG, LONG] });
+    ok('initial answer streamed', await s.done());
+    const followUp = async (text) => {
+        await s.page.type('#sxng-action-input', text, { delay: 0 });
+        await s.page.evaluate(() => document.getElementById('sxng-action-form')
+            .dispatchEvent(new Event('submit', { cancelable: true, bubbles: true })));
+    };
+    const pencilOpensEditor = async () => {
+        const clicked = await s.page.evaluate(() => {
+            const r = document.querySelector('.sxng-user-msg-row');
+            const b = r && r.querySelector('.sxng-user-msg-edit');
+            if (!b) return 'no-pencil';
+            b.click();
+            return 'clicked';
+        });
+        await new Promise(r => setTimeout(r, 200));
+        const open = await s.page.evaluate(() => !!document.querySelector('.sxng-user-msg-edit-area'));
+        return { clicked, open };
+    };
+    await followUp('first question');
+    ok('follow-up streamed', await waitForReqs(s, 2));
+    await s.done();
+    const pre = await pencilOpensEditor();
+    ok('precondition: the pencil opens the editor before Regenerate',
+       pre.clicked === 'clicked' && pre.open, JSON.stringify(pre));
+
+    /* Regenerate WITH an editor open -- the state that used to strand it. */
+    await s.page.evaluate(() => document.getElementById('btn-regen').click());
+    ok('regenerate re-streamed the initial query',
+       await waitForReqs(s, 3) && s.reqs[2] && s.reqs[2].q === 'capital cities',
+       JSON.stringify(s.reqs.map(x => x.q)));
+    await s.done();
+
+    await followUp('second question');
+    ok('second follow-up streamed', await waitForReqs(s, 4));
+    await s.done();
+    const post = await pencilOpensEditor();
+    ok('the pencil still opens the editor after Regenerate wiped an open editor',
+       post.open, JSON.stringify(post) + ' -- btn-regen must reset editState when it rebuilds the thread');
+    ok('no page errors', s.errors.length === 0, JSON.stringify(s.errors.slice(0, 2)));
+    await s.close();
+}
+
+/* ------------------------- 10. an empty Continue records no user turn.
+   handleAction used to push {role:'user', content:''} before the `if (val)`
+   branch, so every later prev_answer carried an empty "Q:" line the reader
+   never wrote, and a thread rebuild sprouted a phantom empty bubble. The
+   wire history and the rebuild must both reflect what was actually asked. */
+console.log('\n=== 10. EMPTY CONTINUE RECORDS NO USER TURN ===');
+{
+    const s = await scenario({ collapsed: false, answers: [LONG, LONG, LONG, LONG] });
+    ok('initial answer streamed', await s.done());
+    /* The button path with an empty composer: q="Continue" is the request,
+       but no user turn may be recorded for it. */
+    await s.page.evaluate(() => {
+        const input = document.getElementById('sxng-action-input');
+        input.value = '';
+        document.getElementById('sxng-action-form')
+            .dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    });
+    ok('empty Continue streamed as q="Continue"',
+       await waitForReqs(s, 2) && s.reqs[1] && s.reqs[1].q === 'Continue',
+       JSON.stringify(s.reqs.map(x => x.q)));
+    await s.done();
+
+    await s.page.type('#sxng-action-input', 'alpha', { delay: 0 });
+    await s.page.evaluate(() => document.getElementById('sxng-action-form')
+        .dispatchEvent(new Event('submit', { cancelable: true, bubbles: true })));
+    ok('follow-up streamed', await waitForReqs(s, 3));
+    await s.done();
+
+    /* The asset is a Python raw string, so historyText's separator reaches
+       the wire as literal backslash-n pairs; normalise both spellings before
+       the empty-question check so the assertion tests the turn, not the
+       separator. */
+    const prev = (s.reqs[2] && s.reqs[2].prev_answer) || '';
+    const normalized = prev.replace(/\\n/g, '\n');
+    const emptyQ = /(^|\n\n)Q:[ \t]*(\n\n|$)/.test(normalized);
+    ok('the follow-up history carries no empty "Q:" entry', !emptyQ,
+       'prev_answer (req #3):\n---\n' + prev.slice(0, 500) + '\n---');
+
+    /* Consequence: rebuilding the thread by editing the follow-up must not
+       sprout a bubble for the never-asked Continue. */
+    const pencil = await s.page.evaluate(() => {
+        const r = document.querySelector('.sxng-user-msg-row');
+        const b = r && r.querySelector('.sxng-user-msg-edit');
+        if (!b) return 'no-pencil';
+        b.click();
+        return 'clicked';
+    });
+    await new Promise(r => setTimeout(r, 150));
+    const editorOpen = await s.page.evaluate(() => !!document.querySelector('.sxng-user-msg-edit-area'));
+    ok('precondition: pencil opens editor on the follow-up bubble',
+       pencil === 'clicked' && editorOpen, `pencil=${pencil} editorOpen=${editorOpen}`);
+    await s.page.evaluate(() => {
+        const ta = document.querySelector('.sxng-user-msg-edit-area');
+        ta.value = 'beta revised';
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    ok('edit re-streamed', await waitForReqs(s, 4));
+    await s.done();
+    const bubbleTexts = await s.page.evaluate(() =>
+        [...document.querySelectorAll('.sxng-user-msg-row')]
+            .map(r => (r.querySelector('.sxng-user-msg-text') || {}).textContent ?? null));
+    ok('the rebuilt thread holds exactly the edited question, no phantom bubble',
+       bubbleTexts.length === 1 && bubbleTexts[0] === 'beta revised',
+       JSON.stringify(bubbleTexts));
+    ok('no page errors', s.errors.length === 0, JSON.stringify(s.errors.slice(0, 2)));
+    await s.close();
+}
+
+/* ------------------------- 11. Copy answer survives an unavailable or
+   rejecting clipboard. navigator.clipboard is a secure-context-only API and
+   SearXNG is very often plain http:// on a LAN where it is simply absent; a
+   bare `await navigator.clipboard.writeText(...)` then dies as an unhandled
+   TypeError with zero user feedback. The contract mirrors the code-copy
+   sibling: secure-context check, execCommand fallback, handled rejection,
+   visible failure. */
+console.log('\n=== 11. COPY ANSWER HANDLES AN UNAVAILABLE CLIPBOARD ===');
+{
+    const s = await scenario({ collapsed: false });
+    ok('initial answer streamed', await s.done());
+    /* The plain-http-LAN shape: no secure context, no navigator.clipboard,
+       and an instrumented execCommand that records what a textarea held. */
+    await breakSecureContext(s.page);
+    await s.page.evaluate(() => {
+        window.__unhandled = [];
+        window.addEventListener('unhandledrejection', (e) => { window.__unhandled.push(String(e.reason)); });
+    });
+    const preIcon = await s.page.evaluate(() => document.getElementById('btn-copy').innerHTML);
+    await s.page.click('#btn-copy');
+    await new Promise(r => setTimeout(r, 300));
+    const a = await s.page.evaluate(() => ({
+        exec: window.__execCalls,
+        copied: window.__execCopied,
+        unhandled: window.__unhandled,
+        icon: document.getElementById('btn-copy').innerHTML,
+    }));
+    ok('the copy falls back to execCommand when the async clipboard is absent',
+       a.exec >= 1 && typeof a.copied === 'string' && a.copied.length > 0, JSON.stringify(a));
+    ok('the fallback copied the answer text',
+       !!a.copied && /Filler sentence number/.test(a.copied), JSON.stringify(String(a.copied).slice(0, 120)));
+    ok('an unavailable clipboard does not die as an unhandled rejection',
+       !a.unhandled.some(u => /TypeError|Cannot read/.test(u)), JSON.stringify(a.unhandled));
+    ok('the button gives visible feedback', a.icon !== preIcon, JSON.stringify({ preIcon: preIcon.slice(0, 80) }));
+
+    /* Second shape: a secure context whose writeText REJECTS (the browser's
+       own "Document is not focused" case) with execCommand also failing. The
+       rejection must be handled and the failure made visible. */
+    await s.page.evaluate(() => {
+        Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: () => Promise.reject(new DOMException('Document is not focused.', 'NotAllowedError')) },
+        });
+        document.execCommand = () => false;
+    });
+    await s.page.click('#btn-copy');
+    await new Promise(r => setTimeout(r, 300));
+    const b = await s.page.evaluate(() => ({
+        unhandled: window.__unhandled,
+        icon: document.getElementById('btn-copy').innerHTML,
+        title: document.getElementById('btn-copy').getAttribute('title'),
+    }));
+    ok('a rejecting clipboard is handled, not left as an unhandled rejection',
+       !b.unhandled.some(u => /NotAllowedError/.test(u)), JSON.stringify(b.unhandled));
+    ok('a failed copy shows a failure icon and a failure message',
+       /bf616a/.test(b.icon) && /fail/i.test(b.title || ''), JSON.stringify({ icon: b.icon.slice(0, 80), title: b.title }));
+
+    /* A later successful retry must replace the stale failure message too,
+       not just the icon. */
+    await s.page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: () => Promise.resolve() },
+        });
+    });
+    await s.page.click('#btn-copy');
+    await new Promise(r => setTimeout(r, 150));
+    const retryTitle = await s.page.evaluate(() => document.getElementById('btn-copy').getAttribute('title'));
+    ok(retryTitle === 'Copy to clipboard',
+       'a successful copy after a failure clears the failure message',
+       JSON.stringify(retryTitle));
+    ok('no page errors', s.errors.length === 0, JSON.stringify(s.errors.slice(0, 2)));
+    await s.close();
+}
+
+/* ------------------------- 12. the copy icon is not stuck on the success
+   checkmark after a re-click inside the flash window. The resting icon must
+   be a stable reference captured once, and each click must clear the pending
+   restore timer; a per-click capture reads the checkmark as the "original"
+   and the last timer then pins the success icon forever. */
+console.log('\n=== 12. COPY ICON RESTORES AFTER A RE-CLICK ===');
+{
+    const s = await scenario({ collapsed: false });
+    ok('initial answer streamed', await s.done());
+    /* A deferred clipboard: the test decides when each write resolves, so the
+       flash window is fully under control. */
+    await s.page.evaluate(() => {
+        window.__pending = [];
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: (t) => new Promise((resolve) => { window.__pending.push({ t, resolve }); }) },
+        });
+    });
+    const copyIcon = await s.page.evaluate(() => document.getElementById('btn-copy').innerHTML);
+    const CHECK = 'M9 16.17L4.83 12L3.41 13.41L9 19L21 7L19.59 5.59L9 16.17Z';
+    const resolvePending = () => s.page.evaluate(() => {
+        window.__pending.forEach(p => p.resolve());
+        window.__pending = [];
+    });
+
+    /* Control: one click, one resolve, and the icon comes back. */
+    await s.page.click('#btn-copy');
+    await resolvePending();
+    await new Promise(r => setTimeout(r, 100));
+    const afterOne = await s.page.evaluate(() => document.getElementById('btn-copy').innerHTML);
+    ok('control: the checkmark shows while the copy succeeds', afterOne.includes(CHECK), afterOne.slice(0, 120));
+    await new Promise(r => setTimeout(r, 2300));
+    const restored = await s.page.evaluate(() => document.getElementById('btn-copy').innerHTML);
+    ok('control: the icon restores after the flash window',
+       restored === copyIcon && !restored.includes(CHECK), restored.slice(0, 120));
+
+    /* The bug sequence: a second click inside the 2s window. */
+    await s.page.click('#btn-copy');
+    await resolvePending();
+    await new Promise(r => setTimeout(r, 150));
+    await s.page.click('#btn-copy');
+    await resolvePending();
+    await new Promise(r => setTimeout(r, 2600));
+    const finalIcon = await s.page.evaluate(() => document.getElementById('btn-copy').innerHTML);
+    ok('the icon returns to the copy icon after a re-click inside the flash window',
+       finalIcon === copyIcon && !finalIcon.includes(CHECK),
+       `final=${finalIcon.slice(0, 120)} -- a per-click capture reads the checkmark as the `
+       + `"original", and the last restore timer then pins the success icon`);
+    ok('no page errors', s.errors.length === 0, JSON.stringify(s.errors.slice(0, 2)));
+    await s.close();
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

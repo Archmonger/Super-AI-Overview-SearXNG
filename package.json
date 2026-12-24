@@ -10,7 +10,7 @@
   },
   "scripts": {
     "test": "node tests/run-all.mjs",
-    "test:py": "python3 tests/python/cachetest.py && python3 tests/python/flagtest.py"
+    "test:py": "python3 tests/python/cachetest.py && python3 tests/python/flagtest.py && python3 tests/python/configtest.py"
   },
   "devDependencies": {
     "jsdom": "^30.1.1",

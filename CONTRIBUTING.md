@@ -49,8 +49,8 @@ backticks.
 
 ```bash
 npm install          # jsdom, puppeteer, markdown-it, marked
-npm run test         # 19 deterministic suites, no instance required
-npm run test:py      # host unit tests (cache layer, reasoning-flag request body)
+npm run test         # 20 deterministic suites, no instance required
+npm run test:py      # host unit tests (cache layer, reasoning-flag request body, config parsing)
 ```
 
 The suites need no SearXNG running: each builds a page from the package's own

@@ -1,6 +1,7 @@
 """Environment and settings parsing for the plugin instance."""
 import hashlib
 import json
+import math
 import os
 
 from searx import settings
@@ -95,6 +96,14 @@ class ConfigMixin:
         except ValueError:
             logger.warning(f"{PLUGIN_NAME}: Invalid LLM_TEMPERATURE value. Enforcing default ({TEMPERATURE_DEFAULT}).")
             self.temperature = TEMPERATURE_DEFAULT
+        # float() accepts 'nan' and 'inf' without raising, and a non-finite
+        # temperature would be serialized by json.dumps as the bare tokens
+        # NaN/Infinity -- not valid JSON per RFC 8259 -- so every upstream
+        # request would be rejected by strict parsers. Reject non-finite
+        # values the same way garbage is rejected.
+        if not math.isfinite(self.temperature):
+            logger.warning(f"{PLUGIN_NAME}: LLM_TEMPERATURE must be a finite number. Enforcing default ({TEMPERATURE_DEFAULT}).")
+            self.temperature = TEMPERATURE_DEFAULT
         # One number, one tier: the first N results go into the prompt in full.
         # A second, titles-only tier would raise the source count with text the
         # model cannot cite anything from, and would make "how much context does
@@ -151,6 +160,18 @@ class ConfigMixin:
             preset_url = preset_url.format(model=self.model)
         
         raw_url = os.getenv('LLM_URL', '').strip() or preset_url
+        if not raw_url:
+            # A provider whose preset has no default endpoint (azure: the URL
+            # is deployment-specific) cannot be configured without LLM_URL.
+            # Degrade the same way the "neither provider nor URL" path above
+            # does instead of crashing on None.startswith(...).
+            logger.warning(f"{PLUGIN_NAME}: provider '{self.provider}' has no endpoint URL "
+                           "(azure deployments require LLM_URL); the AI answer box will not activate.")
+            self.provider = ''
+            self.model = ''
+            self.is_gemini = False
+            self.api_key = ''
+            return
         if not raw_url.startswith(('http://', 'https://')):
             logger.warning(f"{PLUGIN_NAME}: LLM_URL has no scheme; assuming https://. "
                            "Local providers usually need an explicit http:// prefix.")
@@ -170,6 +191,14 @@ class ConfigMixin:
             ttl_days = float(os.getenv('LLM_CACHE_TTL_DAYS', str(CACHE_TTL_DAYS_DEFAULT)))
         except ValueError:
             logger.warning(f"{PLUGIN_NAME}: bad LLM_CACHE_TTL_DAYS, using {CACHE_TTL_DAYS_DEFAULT}")
+            ttl_days = CACHE_TTL_DAYS_DEFAULT
+        # float() accepts 'nan' without raising, and NaN slips past the
+        # `<= 0` guard below (every comparison with NaN is False) and into the
+        # SQL time bounds, where `created_at > now - nan` matches nothing: the
+        # cache would silently never serve and never expire. Reject non-finite
+        # values before the positivity check.
+        if not math.isfinite(ttl_days):
+            logger.warning(f"{PLUGIN_NAME}: bad LLM_CACHE_TTL_DAYS (not finite), using {CACHE_TTL_DAYS_DEFAULT}")
             ttl_days = CACHE_TTL_DAYS_DEFAULT
         try:
             max_rows = int(os.getenv('LLM_CACHE_MAX', str(CACHE_MAX_ROWS_DEFAULT)))

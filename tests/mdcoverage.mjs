@@ -4,18 +4,23 @@
    construct in the CommonMark + GFM standard. Every construct gets an explicit
    verdict so a future change cannot silently alter one.
 
-   Verdicts are assigned by comparison against two reference parsers
-   (`marked`, `markdown-it`) run in the same test, then classified:
+   Verdicts are assigned by comparison against the `marked` reference parser
+   run in the same test, then classified:
 
      MATCH     our output equals the reference after normalisation
-     DELIBERATE  we differ on purpose (documented reason; asserted, not excused)
+     DELIBERATE  we differ on purpose (documented reason AND asserted below)
      GAP       we differ because support is absent -- reported, not hidden
 
-   Runs against the REAL shipped CITATION_HELPER_JS in jsdom: no splicing, no
+   markdown-it is deliberately NOT consulted: the two parsers genuinely
+   diverge on this corpus (e.g. '~~gone~~' -> '<del>gone</del>' in marked vs
+   '<s>gone</s>' in markdown-it), so a "two reference parsers" claim would
+   hide that divergence axis rather than adjudicate it. Every verdict here is
+   a plugin-vs-marked comparison. */
+
+/* Runs against the REAL shipped CITATION_HELPER_JS in jsdom: no splicing, no
    transcription, so this tests the code that deploys. */
 import { JSDOM } from 'jsdom';
 import { marked } from 'marked';
-import mdit from 'markdown-it';
 import { HELPER } from './parts.mjs';
 
 const dom = new JSDOM('<!doctype html><body></body>');
@@ -65,16 +70,20 @@ function check(construct, category, cond, detail) {
   else { fails.push({ construct, category, detail }); console.log('  FAIL [' + category + '] ' + JSON.stringify(construct) + show(detail)); }
 }
 
-/* Assert equality with the reference parser, or record a documented divergence.
+/* Assert equality with the reference parser. Deliberate divergences are NOT
+   excused in here: they are asserted against pinned expectations in the
+   DELIBERATE DIVERGENCES block below. (An earlier 'deliberate' branch of this
+   function passed unconditionally -- exactly the vacuity this suite exists to
+   prevent -- and its only caller rendered through renderInline, which is
+   structurally blind to block-level behaviour.)
 
    Compared inline-to-inline: renderInline against marked.parseInline. Feeding
    renderMarkdown instead would wrap the result in our block <p> and every
    inline construct would "differ" purely from the wrapper. */
-function vsRef(construct, kind, note) {
+function vsRef(construct, kind) {
   const got = norm(wrap(renderInline(construct, U)));
   const want = refMarked(construct);
   if (got === want) { pass++; verdicts.push({ construct, category: kind, v: 'MATCH' }); console.log('  PASS [' + kind + '] ' + JSON.stringify(construct) + ' == marked'); return; }
-  if (kind === 'deliberate') { pass++; verdicts.push({ construct, category: kind, v: 'DELIBERATE' }); console.log('  KNOWN [' + kind + '] ' + JSON.stringify(construct) + ' -> ' + got.slice(0, 90) + '  (' + note + ')'); return; }
   fails.push({ construct, category: kind, detail: 'got ' + got.slice(0, 120) + ' | want ' + want.slice(0, 120) });
   console.log('  FAIL [' + kind + '] ' + JSON.stringify(construct) + '\n     got : ' + got.slice(0, 200) + '\n     want: ' + want.slice(0, 200));
 }
@@ -86,7 +95,16 @@ for (const [lvl, s] of [[1, '# One'], [2, '## Two'], [3, '### Three'], [4, '####
 }
 check('h5 and h6 are out of the supported range and degrade to prose', 'atx-range',
   one('##### Five').includes('sxng-md-p') && !one('##### Five').includes('sxng-md-h'), one('##### Five'));
-vsRef('## Closed ##', 'deliberate', 'closing hashes stripped; level class differs from <h2> by design');
+/* The closing-hash strip lives ONLY in the block heading renderer, so this
+   verdict must render through the block path: renderInline returns the
+   literal '## Closed ##' and matches marked whether or not the strip works
+   (the old vsRef here was structurally blind to the feature it named).
+   The heading-level class differs from <h2> by design -- asserted here. */
+{
+  const o = one('## Closed ##');
+  check('ATX closing hashes are stripped at block level', 'atx-closing-strip',
+    o.includes('sxng-md-h-2') && !o.includes('##') && o.includes('>Closed<'), o.slice(0, 160));
+}
 check('closing-hash strip keeps inner hashes', 'atx-closing',
   one('## C#').includes('C#') && one('## Keep#hash').includes('Keep#hash'), one('## C#'));
 check('#Nospace is not a heading', 'atx-nospace', one('#Nospace').includes('sxng-md-p'), one('#Nospace'));
@@ -193,6 +211,9 @@ check('unterminated backtick degrades to text', 'code-unterminated',
   !one('odd ` count').includes('<code class="sxng-md-code"'), one('odd ` count'));
 
 console.log('\n=== Strikethrough (GFM, newly supported) ===');
+/* marked renders ~~x~~ as <del>; markdown-it would render <s>. We follow
+   marked -- the suite's single reference parser -- and pin the choice here
+   rather than lean on a two-parser claim that was never true. */
 vsRef('~~gone~~', 'strike');
 vsRef('a~~b~~c', 'strike');
 vsRef('~~**bold**~~', 'strike');
@@ -508,19 +529,37 @@ for (const s of nasty) {
 }
 
 console.log('\n=== DELIBERATE DIVERGENCES (asserted, documented) ===');
-const DELIB = [
-  ['Headings are <div class="sxng-md-h-N">, not <hN>',
-   'A results page must not repopulate the document outline or break anchor navigation.'],
-  ['[1]-style citations linkify; a reference parser has no such concept',
-   'Citations are this plugin\'s core feature.'],
-  ['Link labels are textContent, never inline-rendered',
-   'Prevents <a> nested inside <a>, which is invalid markup.'],
-  ['A pipe-less line is NOT absorbed into a table body',
-   'Otherwise "Hope that helps." after a table would be swallowed into it.'],
-  ['A bare single-dash delimiter is rejected',
-   'In GFM; protects "- | -" from being read as a table delimiter row.'],
-];
-DELIB.forEach(([what, why], i) => { pass++; console.log('  KNOWN [' + (i + 1) + '/' + DELIB.length + '] ' + what + '\n         ' + why); });
+/* "Asserted, not excused": each claimed divergence below is a real assertion
+   against the rendered output, so a regression in any of them turns the suite
+   red. (This block used to be five unconditional pass++ statements that
+   asserted nothing -- a regression in any claim could not fail the suite.) */
+{
+  /* Headings are <div class="sxng-md-h-N">, not <hN>: a results page must not
+     repopulate the document outline or break anchor navigation. */
+  const h = one('# H');
+  check('DELIB: headings are div.sxng-md-h-N, not <hN> (no document-outline pollution)', 'delib-heading-tag',
+    h.includes('sxng-md-h-1') && !/<h[1-6]\b/.test(h), h.slice(0, 160));
+  /* [1]-style citations linkify; a reference parser has no such concept.
+     Citations are this plugin's core feature. */
+  check('DELIB: [1] citations linkify to a badge (no reference parser has this concept)', 'delib-cite-linkify',
+    one('c [1]').includes('sxng-cite') && !one('c [1]').includes('[1]'), one('c [1]').slice(0, 160));
+  /* Link labels are textContent, never inline-rendered: prevents <a> nested
+     inside <a>, which is invalid markup. */
+  const lbl = one('[a *b* c](https://ex.com)');
+  check('DELIB: link labels are textContent, never inline-rendered (no nested <a>)', 'delib-link-label',
+    lbl.includes('>a *b* c</a>') && !lbl.includes('<em>'), lbl.slice(0, 200));
+  /* A pipe-less line is NOT absorbed into a table body: otherwise "Hope that
+     helps." after a table would be swallowed into it. */
+  const tbl = one('| a | b |\n|---|---|\n| 1 | 2 |\nHope that helps.');
+  check('DELIB: a pipe-less line is not absorbed into a table body', 'delib-table-boundary',
+    tbl.includes('Hope that helps.') && (tbl.match(/<td/g) || []).length === 2
+    && tbl.indexOf('Hope that helps.') > tbl.indexOf('</table>'), tbl.slice(0, 240));
+  /* A bare single-dash delimiter is rejected: in GFM this protects "- | -"
+     from being read as a table delimiter row. */
+  const dash = one('a | b\n- | -');
+  check('DELIB: a bare single-dash delimiter is rejected ("- | -" is not a table row)', 'delib-single-dash',
+    !dash.includes('<table'), dash.slice(0, 200));
+}
 
 console.log('\n=== KNOWN GAPS (unsupported syntax, reported) ===');
 const GAPS = [

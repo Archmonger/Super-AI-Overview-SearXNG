@@ -113,14 +113,24 @@ class RoutesMixin:
                     abort(403)
             except (ValueError, KeyError, AttributeError):
                 abort(403)
-            query = data.get('query', '').strip()
-            lang = data.get('lang', 'all')
-            categories = data.get('categories', 'general')
-            offset = data.get('offset', 0)
-            if not query:
-                return jsonify({'results': []})
-            
             try:
+                # The .strip() used to run OUTSIDE this try, so a non-string
+                # query escaped as a generic 500 with no JSON envelope and no
+                # log line. The bundled frontend always synthesizes a string,
+                # so this only fires for malformed clients: validate first and
+                # reject as a client error in the route's own envelope shape,
+                # inside the try/log boundary like every other failure mode.
+                raw_query = data.get('query', '')
+                if not isinstance(raw_query, str):
+                    logger.error(f"{PLUGIN_NAME}: Aux search failed: query must be a string, got {type(raw_query).__name__}")
+                    return jsonify({'results': [], 'error': 'Search failed'}), 400
+                query = raw_query.strip()
+                lang = data.get('lang', 'all')
+                categories = data.get('categories', 'general')
+                offset = data.get('offset', 0)
+                if not query:
+                    return jsonify({'results': []})
+
                 from searx.search import SearchWithPlugins
                 from searx.search.models import SearchQuery
                 from searx.query import RawTextQuery
@@ -202,8 +212,26 @@ class RoutesMixin:
             if not isinstance(searched_urls, list):
                 searched_urls = []
 
-            context_text = data.get('context', '')
-            prev_answer = (data.get('prev_answer') or '')[-4000:]
+            # The token check above validates tk only. Everything below treats
+            # q/context/prev_answer as strings (slice, re.findall, strip), so a
+            # hand-crafted body carrying another type would crash the handler as
+            # an unhandled 500. The bundled frontend always sends strings or
+            # omits the fields; null is coerced to '' for context/prev_answer
+            # (a null q is rejected), so this only fires for malformed clients:
+            # reject as a client error in the same plain-400 shape as the
+            # missing-key response below.
+            context_text = data.get('context')
+            prev_answer = data.get('prev_answer')
+            if context_text is None:
+                context_text = ''
+            if prev_answer is None:
+                prev_answer = ''
+            for _field, _value in (('q', q), ('context', context_text),
+                                   ('prev_answer', prev_answer)):
+                if not isinstance(_value, str):
+                    logger.warning(f"{PLUGIN_NAME}: stream rejected non-string field: {_field}")
+                    return Response(f"Invalid request: {_field} must be a string", status=400)
+            prev_answer = prev_answer[-4000:]
             # Written by whichever provider generator runs.  The cache needs it
             # because "the stream ended" is not the same as "the answer is
             # whole": a response cut off at the token limit ends just as
@@ -807,7 +835,12 @@ class RoutesMixin:
                     # through this same collector, so without the strip the whole chain
                     # of thought is stored and replayed as the answer on a cache hit.
                     # No-op when no markers are present, which is the common case.
-                    cache_answer(strip_research_spans(strip_reasoning_spans(''.join(collected))),
+                    # Research spans are stripped FIRST, matching the order the client's
+                    # machine runs them in: a research payload carries verbatim remote
+                    # titles and snippets, and a literal reasoning opener inside one
+                    # would otherwise make the reasoning scrubber truncate everything
+                    # after it -- the client saw the full answer, the cache row lost it.
+                    cache_answer(strip_reasoning_spans(strip_research_spans(''.join(collected))),
                                  stream_status.get('finish_reason'))
                 return streamed
 

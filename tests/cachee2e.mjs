@@ -147,10 +147,21 @@ try {
   await p.waitForFunction(() => { const d = document.getElementById('sxng-stream-data'); return d && !d.querySelector('.sxng-cursor'); }, { timeout: 5000 }).catch(() => {});
   await p.type('#sxng-action-input', 'what about the north?');
   await p.click('#btn-action');
-  await p.waitForFunction(() => document.getElementById('sxng-stream-data').innerText.includes('FOLLOWUP'), { timeout: 6000 }).catch(() => {});
+  /* The wait result IS the signal this section exists for: a swallowed timeout
+     let a dead follow-up path pass every check below, so surface it as a real
+     assertion. The wait runs on the FULL follow-up text (the stub answers a
+     prev_answer with 'FOLLOWUP about ' + q) so resolving it proves the answer
+     rendered, not merely that streaming started. */
+  let followUpWaited = true;
+  try {
+    await p.waitForFunction(() => document.getElementById('sxng-stream-data').innerText.includes('FOLLOWUP about what about the north?'), { timeout: 6000 });
+  } catch (e) { followUpWaited = false; }
+  const followUpText = await text(p);
   const s2 = await snap();
   check('follow-up added no new stored key', s2.rows === s1.rows, { before: s1.rows, after: s2.rows });
-  check('follow-up answer rendered', true);
+  check('follow-up answer rendered',
+        followUpWaited && followUpText.includes('FOLLOWUP about what about the north?'),
+        { waited: followUpWaited, text: followUpText.slice(0, 160) });
   const keys = Object.keys(s2.served);
   check('no follow-up key in store', !keys.some(k => k.includes('north')), keys);
   await p.close();

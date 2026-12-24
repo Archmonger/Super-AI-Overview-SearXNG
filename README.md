@@ -231,7 +231,7 @@ traps that each produced a false green once live in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ```bash
-npm install && npm run test     # 19 deterministic suites
+npm install && npm run test     # 20 deterministic suites
 npm run test:py                 # host unit tests
 ```
 

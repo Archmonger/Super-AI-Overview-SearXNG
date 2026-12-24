@@ -201,15 +201,17 @@ def defang_research_tokens(text):
     """
     if not isinstance(text, str) or not text:
         return text
-    for _ in range(8):
+    # No pass cap: excision can splice the characters around a removed token
+    # into a fresh occurrence of it, so the number of passes a fixed point
+    # needs is unbounded (a crafted title survives any fixed cap with a full
+    # control token intact). Termination is still guaranteed -- every pass
+    # that changes the string removes at least one token and so makes it
+    # strictly shorter, and length is bounded below by zero.
+    while True:
         cleaned = text.replace(RESEARCH_OPEN_TOKEN, '').replace(RESEARCH_CLOSE_TOKEN, '')
         if cleaned == text:
             return text
         text = cleaned
-    # Unreachable for any real input; returned rather than looped on forever so a
-    # pathological string degrades to an unrendered marker instead of hanging a
-    # streaming worker.
-    return text
 
 
 def _defang_sources(sources):
@@ -289,7 +291,11 @@ def _normalise_search_query(raw):
         query = query.strip()
         if len(query) >= 2 and query[0] == query[-1] and query[0] in ('"', "'", '`'):
             query = query[1:-1]
-    query = re.sub(r'^(?:please\s+)?(?:search(?:\s+the\s+web)?\s+for\s+|look\s+up\s+|find\s+(?:out\s+)?(?:about\s+)?)',
+    # The separator after the prefix word is a colon or whitespace: the
+    # docstring's own examples ("Search for:") are the colon form, and a
+    # prefix that survives into the engine query costs a round-trip that
+    # returns nothing useful.
+    query = re.sub(r'^(?:please\s+)?(?:search(?:\s+the\s+web)?\s+for|look\s+up|find(?:\s+out)?(?:\s+about)?)(?:\s*:\s*|\s+)',
                    '', query, flags=re.IGNORECASE).strip()
     query = re.sub(r'\s+', ' ', query)
     return query[:WEB_SEARCH_QUERY_CHARS]

@@ -932,12 +932,37 @@ CITATION_HELPER_JS = r'''
                                    Tried in that order, matching the old renderer's
                                    precedence so "[1]" never swallows a real link. */
                                 if (c === '[') {
-                                    const lm = /^\[([^\]\n]*)\]\(\s*([^\s)]*)\s*\)/.exec(text.slice(i));
+                                    /* Inline link, CommonMark-style destination: balanced
+                                       parentheses are part of the URL (the Wikipedia
+                                       "Foo_(bar)" shape), and a destination whose parens
+                                       do not balance is NOT a link at all -- it stays
+                                       literal text like marked/markdown-it. The old
+                                       regex [^\s)]* stopped at the FIRST ')', truncating
+                                       "Foo_(bar)" URLs and stranding a stray ")". */
+                                    const lm = /^\[([^\]\n]*)\]\(/.exec(text.slice(i));
                                     if (lm) {
-                                        pushPlain();
-                                        toks.push({ t: 'link', label: lm[1], url: lm[2] });
-                                        i += lm[0].length;
-                                        continue;
+                                        let j = i + lm[0].length;
+                                        while (j < n && /\s/.test(text[j])) j++;
+                                        const destStart = j;
+                                        let depth = 0;
+                                        while (j < n && !/\s/.test(text[j])) {
+                                            const ch = text[j];
+                                            if (ch === '(') depth++;
+                                            else if (ch === ')') {
+                                                if (depth === 0) break;
+                                                depth--;
+                                            }
+                                            j++;
+                                        }
+                                        // Optional whitespace between destination and ')'.
+                                        let k = j;
+                                        while (k < n && /\s/.test(text[k])) k++;
+                                        if (depth === 0 && k < n && text[k] === ')') {
+                                            pushPlain();
+                                            toks.push({ t: 'link', label: lm[1], url: text.slice(destStart, j) });
+                                            i = k + 1;
+                                            continue;
+                                        }
                                     }
                                     /* Width must match CITE_MARKER_RX exactly; see the note
                                        there for why three digits and not two. Two grammars
@@ -1374,6 +1399,14 @@ CITATION_HELPER_JS = r'''
                             return m[2].length >= marker.length;
                         };
 
+                        /* De-indent one fence body line by the opening fence's own
+                           indent. Shared so the one-shot renderer and the streaming
+                           caller strip by the SAME rule and can never disagree.
+                           Applies to BOTH marker types: mdFenceOpen accepts up to
+                           3 spaces of indent for ~~~ exactly as for ```. */
+                        const mdFenceDedent = (line, strip) =>
+                            strip > 0 && line.startsWith(' '.repeat(strip)) ? line.slice(strip) : line;
+
                         /* Icon markup shared by the button's initial state, its
                            copied state, and the reset back — three places that must
                            agree, so they name one constant each. */
@@ -1512,8 +1545,15 @@ CITATION_HELPER_JS = r'''
                         // Streaming appends one source line at a time into the open
                         // block; the newline separator is only needed once it has body.
                         function appendCodeLine(codeEl, line) {
-                            if (codeEl.textContent) codeEl.appendChild(document.createTextNode('\n'));
+                            /* Track appended lines SEPARATELY from textContent: a leading
+                               BLANK line leaves textContent empty, but the next line
+                               still owes it a separator, or the streamed body loses the
+                               blank line the one-shot join('\n') keeps and the two
+                               paths disagree on the same input. */
+                            const hasBody = (codeEl.__sxngLines || 0) > 0 || codeEl.textContent.length > 0;
+                            if (hasBody) codeEl.appendChild(document.createTextNode('\n'));
                             codeEl.appendChild(document.createTextNode(line));
+                            codeEl.__sxngLines = (codeEl.__sxngLines || 0) + 1;
                         }
 
                         // The <code> inside a committed code card: the streaming path
@@ -1766,7 +1806,14 @@ CITATION_HELPER_JS = r'''
                                        must survive, hence the whitespace/end guard.
                                        Done here rather than in the regex so the
                                        level capture above stays untouched. */
-                                    head[2] = head[2].replace(/\s+#+\s*$/, '').trimEnd();
+                                    /* A closing-hash-ONLY run ("## ##") is an empty
+                                       heading (CommonMark/markdown-it): the opener's
+                                       own whitespace was already consumed by the
+                                       capture above, so the whitespace-guarded
+                                       replace below can never see it. */
+                                    head[2] = /^#+\s*$/.test(head[2])
+                                        ? ''
+                                        : head[2].replace(/\s+#+\s*$/, '').trimEnd();
                                     // Carry the source level so CSS can size h1..h4 on a
                                     // visible scale instead of flattening every heading
                                     // to one size.
@@ -1792,14 +1839,16 @@ CITATION_HELPER_JS = r'''
                                    while a stray 4-space shift does not misalign it. */
                                 if (kind === 'fence') {
                                     const open = mdFenceOpen(line);
-                                    const strip = open.marker.length >= 3 && open.marker[0] === '`'
-                                        ? line.match(/^\s*/)[0].length : 0;
+                                    /* De-indent by the opener's own indent for BOTH
+                                       marker types: the old backtick-only gate made
+                                       an indented ~~~ fence keep its body indent
+                                       while an identical ``` fence lost it. */
+                                    const strip = line.match(/^\s*/)[0].length;
                                     const body = [];
                                     i++;
                                     while (i < lines.length && !mdFenceClose(lines[i], open.marker)) {
                                         const cl = lines[i];
-                                        body.push(strip && cl.startsWith(' '.repeat(strip))
-                                            ? cl.slice(strip) : cl);
+                                        body.push(mdFenceDedent(cl, strip));
                                         i++;
                                     }
                                     // Consume the closing fence if one was present.
@@ -1841,6 +1890,14 @@ CITATION_HELPER_JS = r'''
 
                                 if (kind === 'ol') {
                                     const ol = document.createElement('ol'); ol.className = 'sxng-md-list';
+                                    /* Record the first item's ordinal so the list keeps
+                                       counting from it ("3. a / 4. b" must render 3.,
+                                       4., not 1., 2.). Both "3." and "2)" markers are
+                                       legal; only a non-1 start needs the attribute. */
+                                    const firstNum = lines[i].match(/^\s*(\d+)[.)]\s+/);
+                                    if (firstNum && Number(firstNum[1]) !== 1) {
+                                        ol.setAttribute('start', String(Number(firstNum[1])));
+                                    }
                                     while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
                                         ol.appendChild(mdBlockEl('li', 'sxng-md-li', lines[i].replace(/^\s*\d+[.)]\s+/, ''), urlList));
                                         i++;

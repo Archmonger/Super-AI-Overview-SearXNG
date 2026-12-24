@@ -692,6 +692,22 @@ FRONTEND_JS_TEMPLATE = r"""
                those, it is function-scoped, so a follow-up turn resets it. */
             let openFence = null;
 
+            /* A line can commit nothing -- a blank line, or a pipe row held as a
+               table-header candidate -- so the committed block history alone cannot
+               tell whether the last block is still extendable. These flags remember
+               it across the lines that commit nothing, exactly like tableMayExtend
+               does for the table. settleBlockFlags() recomputes both from the last
+               committed node after every path that commits or adopts a block. */
+            let paraMayExtend = false;
+            let quoteMayExtend = false;
+
+            const settleBlockFlags = () => {
+                const lastEl = mdNodes.length ? mdNodes[mdNodes.length - 1] : null;
+                const b = ownMd(lastEl) ? mdStreamBlockEl(lastEl.firstElementChild) : null;
+                paraMayExtend = !!b && b.tagName === 'DIV' && b.classList.contains('sxng-md-p');
+                quoteMayExtend = !!b && b.tagName === 'BLOCKQUOTE';
+            };
+
             const lastOpenTable = () => {
                 if (lastMdBlockTag() !== 'TABLE') return null;
                 const lastEl = mdNodes[mdNodes.length - 1];
@@ -700,6 +716,25 @@ FRONTEND_JS_TEMPLATE = r"""
 
             const commitMdLine = (line) => {
                 const frag = renderMarkdown(line, urls);
+                /* renderMarkdown() merges consecutive paragraph lines into ONE div
+                   joined by a single space; this path commits one line at a time,
+                   so join into the open paragraph instead of appending a sibling
+                   holder. Without the join, two adjacent prose lines read as one
+                   run-together word while streaming but as space-joined words
+                   after replay -- and a table delimiter that never opened a table
+                   (committed as ordinary text below) would lose its spacing too. */
+                if (paraMayExtend && frag.childNodes.length === 1) {
+                    const inc = frag.firstChild;
+                    const lastEl = mdNodes.length ? mdNodes[mdNodes.length - 1] : null;
+                    const openP = ownMd(lastEl) ? mdStreamBlockEl(lastEl.firstElementChild) : null;
+                    if (inc.classList && inc.classList.contains('sxng-md-p')
+                            && openP && openP.tagName === 'DIV'
+                            && openP.classList.contains('sxng-md-p')) {
+                        openP.appendChild(document.createTextNode(' '));
+                        while (inc.firstChild) openP.appendChild(inc.firstChild);
+                        return;
+                    }
+                }
                 Array.from(frag.childNodes).forEach(node => {
                     const tag = node.classList && node.classList.contains('sxng-md-list') ? node : null;
                     if (!ownMd(node)) {
@@ -722,6 +757,7 @@ FRONTEND_JS_TEMPLATE = r"""
                     cursor.before(node);
                     mdNodes.push(node);
                 });
+                settleBlockFlags();
             };
 
             /* Release a header that never got its delimiter: it was only prose. */
@@ -759,15 +795,24 @@ FRONTEND_JS_TEMPLATE = r"""
                    inside one must never reach the table rules. */
                 if (openFence) {
                     if (mdFenceClose(line, openFence.marker)) { openFence = null; return; }
-                    appendCodeLine(mdCodeContentEl(openFence.pre), line);
+                    /* De-indent by the opener's own indent, the same mdFenceDedent()
+                       the one-shot fence branch applies to every body line; without
+                       it the two paths disagree on any fence nested under a list. */
+                    appendCodeLine(mdCodeContentEl(openFence.pre), mdFenceDedent(line, openFence.strip || 0));
                     return;
                 }
 
                 if (!line.trim()) {
-                    // A blank line ends the table in progress; the block history cannot
-                    // show this because a blank line commits no node.
+                    /* A blank line ends the table, the open paragraph and the open
+                       blockquote in progress; the block history cannot show the
+                       latter two because a blank line commits no node. The held
+                       header is released BEFORE the flags drop, so a released
+                       paragraph still joins the paragraph above it the way the
+                       one-shot merge does. */
                     tableMayExtend = false;
                     flushPendingTableHeader();
+                    paraMayExtend = false;
+                    quoteMayExtend = false;
                     return;
                 }
 
@@ -786,6 +831,7 @@ FRONTEND_JS_TEMPLATE = r"""
                     mdNodes.push(holder);
                     pendingTableHeader = null;
                     tableMayExtend = true;
+                    settleBlockFlags();
                     return;
                 }
 
@@ -808,27 +854,27 @@ FRONTEND_JS_TEMPLATE = r"""
                     const holder = mdNodes[mdNodes.length - 1];
                     const pre = holder && ownMd(holder) ? mdStreamBlockEl(holder.firstElementChild) : null;
                     if (pre && pre.tagName === 'PRE' && mdCodeContentEl(pre)) {
-                        openFence = { marker: fence.marker, pre: pre };
+                        /* Record the opener's own indent for the body de-indent in
+                           the openFence branch above. Closing-fence detection
+                           already accepts up to three spaces of indent
+                           (mdFenceClose), so an indented closer still closes. */
+                        openFence = { marker: fence.marker, pre: pre,
+                                strip: line.match(/^\s*/)[0].length };
                     }
                     return;
                 }
 
-                /* A delimiter with no header above it is dropped (the old behaviour: a
-                   stray "|---|" rendered a table made entirely of dashes). But NOT when the
-                   line is also a horizontal rule -- a bare "---" has no pipes, so it parses
-                   as a one-column delimiter, and swallowing it would delete the break in
-                   this path only: the one-shot renderer tests mdIsBreakLine before its
-                   table branch, so the same input would render an <hr> on reload and
-                   nothing while streaming. The two paths must agree regardless of how
-                   often the input arrives.
-
-                   It arrives rarely now that the prompt stopped asking for section breaks
-                   (0 across 9 live generations), and never from the cache -- cached answers
-                   replay through renderMarkdown directly, not through appendMdLine. So this
-                   carve-out is no longer exercised daily, which is exactly when an
-                   unexplained guard gets "cleaned up". tests/stream.mjs pins it at five
-                   chunk sizes; removing the `!mdIsBreakLine` fails there. */
-                if (aligns && !mdIsBreakLine(line)) return;
+                /* A delimiter row that failed to open a table -- cell count mismatch
+                   against the held header, or no header above it -- falls through
+                   and commits as ordinary text, exactly like the one-shot renderer:
+                   mdTableStartAt() returns null there, the block classifier calls
+                   the line 'para', and adjacent para lines merge into one
+                   space-joined div. Dropping it here made the streamed answer lose
+                   text the replayed answer shows, violating the two-path agreement
+                   invariant. The bare '---' case needs no carve-out: renderMarkdown()
+                   tests mdIsBreakLine before its table branch, so the same line
+                   commits as an <hr> on both paths -- pinned at five chunk sizes in
+                   tests/stream.mjs. */
 
                 /* Still prose that carries a pipe: it may be the header of a table whose
                    delimiter has not arrived yet, so hold it instead of committing a
@@ -843,11 +889,24 @@ FRONTEND_JS_TEMPLATE = r"""
                    so without the merge each quote line became its own block: several
                    stacked bars instead of one multi-line quote. */
                 if (QUOTE_LINE_RX.test(line)) {
-                    const prevEl = mdNodes.length ? mdNodes[mdNodes.length - 1] : null;
-                    const prevBlock = ownMd(prevEl) ? mdStreamBlockEl(prevEl.firstElementChild) : null;
-                    if (prevBlock && prevBlock.tagName === 'BLOCKQUOTE') {
-                        prevBlock.appendChild(quoteParaEl(line));
-                        return;
+                    /* quoteMayExtend, not the last committed node: a blank line
+                       commits nothing, so history alone would still show the old
+                       <blockquote> and merge the next quote into it -- the one-shot
+                       renderer (and GFM) ends the quote at the blank line, and the
+                       next "> " must start a fresh blockquote. */
+                    if (quoteMayExtend) {
+                        const prevEl = mdNodes.length ? mdNodes[mdNodes.length - 1] : null;
+                        const prevBlock = ownMd(prevEl) ? mdStreamBlockEl(prevEl.firstElementChild) : null;
+                        if (prevBlock && prevBlock.tagName === 'BLOCKQUOTE') {
+                            /* A bare ">" line carries no content: the one-shot
+                               quote branch skips it (no <p>), so skip it here too
+                               -- an empty <p> would also add blockquote paragraph
+                               spacing the replayed quote never has. */
+                            if (line.replace(/^\s*>\s?/, '').trim()) {
+                                prevBlock.appendChild(quoteParaEl(line));
+                            }
+                            return;
+                        }
                     }
                 }
 
@@ -926,7 +985,7 @@ FRONTEND_JS_TEMPLATE = r"""
                 /* Same reasoning for a quote continuation: it merges into the committed
                    <blockquote> above rather than forming its own block, so there is no
                    faithful preview of it. */
-                if (QUOTE_LINE_RX.test(raw) && lastMdBlockTag() === 'BLOCKQUOTE') { clearProvisional(); return; }
+                if (QUOTE_LINE_RX.test(raw) && quoteMayExtend) { clearProvisional(); return; }
                 /* A live fence has no faithful preview either: its lines land inside the
                    committed <pre>, and rendering the tail as a paragraph would show code
                    outside the card and then destroy it. Each newline commits a line, so
@@ -1003,6 +1062,14 @@ FRONTEND_JS_TEMPLATE = r"""
                 // Same reason as lists and tables: adopting a quoted preview would skip
                 // the merge into the open <blockquote> above it.
                 if (t === 'BLOCKQUOTE') return QUOTE_LINE_RX.test(line);
+                /* Same reason again: a paragraph line would join the open paragraph
+                   above it (commitMdLine's merge), and adoption would commit the
+                   previewed block as a sibling instead -- run-together text while
+                   streaming, spaced words after replay. Any line that renders as a
+                   paragraph belongs to appendMdLine: plain prose, and a delimiter
+                   row that never opened a table. */
+                if (paraMayExtend && line.trim() && !isMdBlockStart(line)
+                        && !mdTableCandidate(line) && !QUOTE_LINE_RX.test(line)) return true;
                 return false;
             };
 
@@ -1014,6 +1081,7 @@ FRONTEND_JS_TEMPLATE = r"""
                 holder.classList.remove('sxng-md-prov');
                 holder.classList.add('sxng-md-blk');
                 mdNodes.push(holder);
+                settleBlockFlags();
                 return true;
             };
 

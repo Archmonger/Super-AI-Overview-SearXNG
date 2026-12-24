@@ -6,8 +6,18 @@ import { fileURLToPath } from 'node:url';
 /* The package is the source of truth. Every module is read in a fixed order and
    joined into one text, so the extraction helpers below keep working on a single
    string while the code itself lives in the modules a reader can find. */
-const PKG_DIR = process.env.SXA_PKG
-    || fileURLToPath(new URL('../super_ai_overview/', import.meta.url));
+/* SXA_PKG accepts either spelling without complaint: a checkout root
+   containing super_ai_overview/ -- the value CONTRIBUTING.md documents -- or
+   the package directory itself. Normalizing here keeps both working; treating
+   a bare root as the package dir ENOENTs on <root>/__init__.py at import,
+   before a single assertion runs. */
+function resolvePkgDir(raw) {
+    if (!raw) return fileURLToPath(new URL('../super_ai_overview/', import.meta.url));
+    const base = path.resolve(raw);
+    const nested = path.join(base, 'super_ai_overview');
+    return fs.existsSync(path.join(nested, '__init__.py')) ? nested : base;
+}
+const PKG_DIR = resolvePkgDir(process.env.SXA_PKG);
 const FILES = [
     '__init__.py', 'constants.py', 'http.py', 'research.py', 'cache.py',
     'reasoning.py', 'config.py', 'preferences.py', 'routes.py', 'search.py',
@@ -61,6 +71,11 @@ const safeJson = (x) => JSON.stringify(x)
     .replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
 
 export function cardHtml({ collapsed = true, context = '', q = 'capital cities', tk = 'k', root = '',
+    /* The base64 context to inject verbatim at __B64_CONTEXT__. Null (the
+       default) derives it from `context`, the way production's caller does;
+       an explicit value wins, so a suite can drive the page's context without
+       round-tripping through the encoder. */
+    b64 = null,
     urls = [
         'https://en.wikipedia.org/wiki/Paris',
         'https://www.france.fr/en/paris',
@@ -75,7 +90,9 @@ export function cardHtml({ collapsed = true, context = '', q = 'capital cities',
        (post_search's _engine_failure_reason). '' is the ordinary value: engines
        reported nothing failed, which is also the shape of a cached answer. */
     citeReason = '' } = {}) {
-    const b64 = Buffer.from(context, 'utf8').toString('base64');
+    const b64Value = (b64 === null || b64 === undefined)
+        ? Buffer.from(context, 'utf8').toString('base64')
+        : b64;
     const raw = pyStr("html_payload = f'''", "\n            '''");
     /* The hook the server injects at end-of-stream, read out of the source rather
        than restated here. It used to set footer.style.display directly and now
@@ -84,22 +101,61 @@ export function cardHtml({ collapsed = true, context = '', q = 'capital cities',
        the shipped code no longer runs and would pass either way. */
     const COMPLETE = (/interactive_js_complete = "([^"]*)"/.exec(src) || [])[1];
     if (!COMPLETE) throw new Error('missing interactive_js_complete in the source');
-    const JS = TPL.replace('__IS_INTERACTIVE__', 'true').replace('__JS_Q__', safeJson(q)).replace('__JS_LANG__', safeJson('en'))
-        .replace('__JS_URLS__', safeJson(urls))
-        .replace('__JS_SOURCES__', safeJson(sources)).replace('__B64_CONTEXT__', safeJson(b64))
-        .replace('__TK__', safeJson(tk)).replace('__SCRIPT_ROOT__', safeJson(root))
-        .replace('__RESEARCH_OPEN__', safeJson(RESEARCH_OPEN))
-        .replace('__RESEARCH_CLOSE__', safeJson(RESEARCH_CLOSE))
-        .replace('__CITATION_HELPER_JS__', HELPER).replace('__HIDE_NATIVE_JS__', '')
-        /* Same shape production uses: the token is quoted in the helper, and the
-           server substitutes a JSON string for the whole quoted literal. Skipping
-           this leaves the literal "__CITE_REASON__" in the page, which the reason
-           assertions would then read as a real reason. */
-        .replace('"__CITE_REASON__"', safeJson(citeReason))
-        .replace('__INTERACTIVE_JS_INIT__', IJS)
-        .replace('__STREAM_FN_SIG__', 'async function startStream(overrideQ = null, prevAnswer = null, auxContext = null)')
-        .replace('__STREAM_Q__', 'overrideQ || q_init').replace('__STREAM_BODY__', ', prev_answer: prevAnswer')
-        .replace('__INTERACTIVE_JS_COMPLETE__', COMPLETE);
+    /* Template assembly: ONE literal pass, in production's relative order.
+
+       Production (search.py post_search) fills the template with chained
+       literal Python str.replace() calls, structural tokens first and the
+       request-derived values last (__JS_Q__ dead last). Chained JS
+       .replace() breaks that fidelity twice over:
+
+         1. A JS replacement STRING interprets $&, $` $' and $$ as patterns.
+            Production's str.replace is literal, so values like "a$$b" or
+            "x $` y" -- which production serves verbatim -- arrive here
+            corrupted (one $ eaten) or crash the parse guard below.
+         2. Every chained .replace() rescans the WHOLE assembled string, so
+            a token name embedded in an earlier-injected value (__TK__ inside
+            q, say) is rewritten by a later substitution. Production injects
+            those values last for exactly this reason.
+
+       So: collect every token and its value, then substitute in a single
+       regex pass whose callback returns each value literally. A callback
+       replacement has no $-pattern semantics, and one pass never rescans
+       already-injected data, so token names inside values survive verbatim.
+       Each token occurs exactly once in the template, so the pass also
+       matches production's replace-every-occurrence behavior. */
+    const INJECT = [
+        ['__IS_INTERACTIVE__', 'true'],
+        ['__TK__', safeJson(tk)],
+        ['__SCRIPT_ROOT__', safeJson(root)],
+        /* Same shape production uses: the token is quoted in the helper, and
+           the server substitutes a JSON string for the whole quoted literal.
+           Skipping this leaves the literal "__CITE_REASON__" in the page,
+           which the reason assertions would then read as a real reason.
+           The token lives inside the helper blob, not the template, so it is
+           substituted there first -- split/join, not .replace(), so a reason
+           containing $-patterns stays literal, and one pass, so a reason
+           containing the token itself is not rescanned. Production reaches
+           the same bytes: it injects the helper before this substitution,
+           and no other token occurs inside the helper. */
+        ['__CITATION_HELPER_JS__', HELPER.split('"__CITE_REASON__"').join(safeJson(citeReason))],
+        ['__HIDE_NATIVE_JS__', ''],
+        ['__INTERACTIVE_JS_INIT__', IJS],
+        ['__STREAM_FN_SIG__', 'async function startStream(overrideQ = null, prevAnswer = null, auxContext = null)'],
+        ['__STREAM_Q__', 'overrideQ || q_init'],
+        ['__STREAM_BODY__', ', prev_answer: prevAnswer'],
+        ['__INTERACTIVE_JS_COMPLETE__', COMPLETE],
+        ['__JS_LANG__', safeJson('en')],
+        ['__JS_URLS__', safeJson(urls)],
+        ['__JS_SOURCES__', safeJson(sources)],
+        ['__RESEARCH_OPEN__', safeJson(RESEARCH_OPEN)],
+        ['__RESEARCH_CLOSE__', safeJson(RESEARCH_CLOSE)],
+        ['__B64_CONTEXT__', safeJson(b64Value)],
+        ['__JS_Q__', safeJson(q)],
+    ];
+    const values = new Map(INJECT);
+    const tokenRe = new RegExp(
+        INJECT.map(([t]) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+    const JS = TPL.replace(tokenRe, (m) => values.get(m));
     const js = raw.replace(/\{\{/g, '\u0001').replace(/\}\}/g, '\u0002').split('{interactive_css}').join(ICSS)
         .split('{interactive_html}').join(IHTML).split('{collapsed_class}').join(collapsed ? 'sxng-collapsed' : '')
         .split('{js_code}').join(JS).replace(/\u0001/g, '{').replace(/\u0002/g, '}');

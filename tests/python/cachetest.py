@@ -56,7 +56,15 @@ check("age near zero", e["age_sec"] < 5, e["age_sec"])
 check("created_at numeric", isinstance(e["created_at"], float))
 check("normalised hit", c.get("  Quantum   TUNNELLING ", "all") is not None)
 check("other lang misses", c.get("quantum tunnelling", "de") is None)
-check("hits counted", c.get("quantum tunnelling", "all")["age_sec"] >= 0)
+# A real hit-count assertion. get() clamps age_sec with max(0.0, ...), so any
+# age-based condition here (the previous `["age_sec"] >= 0`) is
+# unconditionally true and cannot detect a broken hit counter. Assert that a
+# hit actually increments the stats counter by exactly one.
+_hits_before = c.stats()["hits"]
+_hit_entry = c.get("quantum tunnelling", "all")
+_hits_after = c.stats()["hits"]
+check("hits counted", _hit_entry is not None and _hits_after == _hits_before + 1,
+      {"before": _hits_before, "after": _hits_after, "hit": _hit_entry is not None})
 
 st = c.stats()
 check("stats rows", st["rows"] == 1, st)

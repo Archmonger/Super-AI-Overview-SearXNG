@@ -120,5 +120,136 @@ for (const every of [1, 3, 7, 40, 1000]) {
     await close();
 }
 
+/* ------------------------- BUG-33: delimiter rows that fail to open a table are text */
+/* Why this block exists. The streamed path used to drop every delimiter row that
+   failed to open a table (cell-count mismatch against the held header, or no
+   header above it) with `return`, while the one-shot path commits the same line
+   as ordinary paragraph text -- mdTableStartAt() returns null there, the block
+   classifier calls it 'para', and adjacent para lines merge into one div joined
+   by a single space. The streamed answer therefore lost text the replayed
+   answer shows, and adjacent prose lines read as one run-together word.
+
+   The fix has two halves that this block pins together: the delimiter falls
+   through and commits as text, and commitMdLine joins consecutive paragraph
+   lines into the open <p> the way the one-shot merge does. Removing either
+   half fails here: dropping the delimiter leaves no '|---|' in the text, and
+   without the join the merged text reads "Some text|---|More text". */
+console.log('\n=== mismatched/orphan table delimiters survive as text (BUG-33) ===');
+const DELIM = [
+    'Some text', '|---|', 'More text', '',
+    '| Product | Price |', '|---|', '| Widget | 5 |',
+].join('\n');
+for (const every of [1, 5, 200]) {
+    const { page, errors, close } = await open('light', DELIM, { every, delay: 2 });
+    const done = await waitDone(page, 25000);
+    ok(done, `delim chunk=${every}: stream completed`);
+    const r = await page.evaluate(() => {
+        const d = document.getElementById('sxng-stream-data');
+        return {
+            text: d.textContent.replace(/\s+/g, ' ').trim(),
+            tables: d.querySelectorAll('table').length,
+            hrs: d.querySelectorAll('hr.sxng-md-hr').length,
+        };
+    });
+    /* The one-shot renderer merges the whole mismatched block into one paragraph:
+       prose, delimiter and following rows as space-joined text. */
+    ok(r.text.includes('Some text |---| More text'),
+       `delim chunk=${every}: orphan delimiter commits as text and prose joins with it`, r.text);
+    ok(r.text.includes('| Product | Price | |---| | Widget | 5 |'),
+       `delim chunk=${every}: mismatched header keeps the delimiter row as text`, r.text);
+    ok(r.tables === 0 && r.hrs === 0,
+       `delim chunk=${every}: no spurious table or hr from a mismatched delimiter`, JSON.stringify(r));
+    ok(errors.length === 0, `delim chunk=${every}: no page errors`, JSON.stringify(errors.slice(0, 2)));
+    await close();
+}
+
+/* ------------------------- BUG-34/35: blockquote state across blank lines */
+/* Why this block exists. Two divergences, same state: the streamed path merged
+   quote lines into the last committed <blockquote> keyed off the block history
+   alone, but a blank line commits nothing -- so (a) a bare ">" line appended an
+   empty <p> the one-shot path skips, and (b) a blank line between two quotes
+   failed to close the open blockquote and merged "> Beta" into the first one.
+   The one-shot renderer (and GFM) ends the quote at the blank line and skips
+   empty quote content. The streamed path now tracks quoteMayExtend across the
+   lines that commit nothing, mirroring tableMayExtend. */
+console.log('\n=== blockquotes: empty lines and blank-line separation (BUG-34/35) ===');
+const QUOTES = [
+    '> Alpha', '>', '> Beta', '',
+    '> Gamma', '',
+    '> Delta',
+].join('\n');
+for (const every of [1, 5, 200]) {
+    const { page, errors, close } = await open('light', QUOTES, { every, delay: 2 });
+    const done = await waitDone(page, 25000);
+    ok(done, `quote chunk=${every}: stream completed`);
+    const r = await page.evaluate(() => {
+        const d = document.getElementById('sxng-stream-data');
+        const bqs = [...d.querySelectorAll('blockquote')];
+        return {
+            count: bqs.length,
+            psPerBq: bqs.map(b => b.querySelectorAll('p').length),
+            ps: bqs.map(b => [...b.querySelectorAll('p')].map(p => p.textContent.trim())),
+            emptyPs: bqs.reduce((n, b) => n + [...b.querySelectorAll('p')].filter(p => !p.textContent.trim()).length, 0),
+        };
+    });
+    /* One-shot: "> Alpha / > / > Beta" is ONE blockquote with two paragraphs
+       (the bare ">" contributes none), the blank line closes it, and "> Gamma"
+       opens a second; the blank line before "> Delta" closes that one and
+       "> Delta" opens a third. */
+    ok(r.count === 3, `quote chunk=${every}: blank line closed the blockquote, later ">" starts a new one`,
+       JSON.stringify(r.count));
+    ok(JSON.stringify(r.psPerBq) === JSON.stringify([2, 1, 1]),
+       `quote chunk=${every}: paragraph counts per blockquote`, JSON.stringify(r.psPerBq));
+    ok(JSON.stringify(r.ps) === JSON.stringify([['Alpha', 'Beta'], ['Gamma'], ['Delta']]),
+       `quote chunk=${every}: quote texts`, JSON.stringify(r.ps));
+    ok(r.emptyPs === 0, `quote chunk=${every}: no empty paragraph from a bare ">" line`, JSON.stringify(r.emptyPs));
+    ok(errors.length === 0, `quote chunk=${every}: no page errors`, JSON.stringify(errors.slice(0, 2)));
+    await close();
+}
+
+/* ------------------------- BUG-29/30 caller side: streamed fences dedent like one-shot */
+/* Why this block exists. The one-shot fence branch de-indents every body line
+   by the opening fence's own indent; the streaming caller fed raw lines to
+   appendCodeLine, so a fence nested under a list kept its indent while
+   streaming and lost it on replay. The caller now records the opener indent
+   (openFence.strip) and runs each body line through the helper's mdFenceDedent
+   before appending. mdFenceClose already accepts up to three leading spaces,
+   so an indented closing fence still closes. This is the end-to-end half of
+   the citations repros 03/04, which can only exercise the helper API. */
+console.log('\n=== streamed fence bodies de-indent and keep blank lines (BUG-29/30 caller) ===');
+const FENCE = [
+    'Intro text.', '',
+    '  ```js',
+    '',
+    '  const x = 1;',
+    '    indented more',
+    '  ```',
+    '',
+    'Outro.',
+].join('\n');
+for (const every of [1, 5, 200]) {
+    const { page, errors, close } = await open('light', FENCE, { every, delay: 2 });
+    const done = await waitDone(page, 25000);
+    ok(done, `fence chunk=${every}: stream completed`);
+    const r = await page.evaluate(() => {
+        const d = document.getElementById('sxng-stream-data');
+        const codes = [...d.querySelectorAll('code.sxng-md-codeblock')];
+        return {
+            wraps: codes.length,
+            body: codes.length ? codes[0].textContent : null,
+            fencesLeaked: /```/.test(d.textContent),
+        };
+    });
+    ok(r.wraps === 1 && !r.fencesLeaked, `fence chunk=${every}: exactly one fence, no leaked markers`, JSON.stringify(r.wraps));
+    /* One-shot result for this input: the leading blank line stays as content,
+       "  const x = 1;" loses exactly the opener's two-space indent, and the
+       four-space line keeps its extra two. */
+    ok(r.body === '\nconst x = 1;\n  indented more',
+       `fence chunk=${every}: body de-indented by the opener indent, blank first line kept`,
+       JSON.stringify(r.body));
+    ok(errors.length === 0, `fence chunk=${every}: no page errors`, JSON.stringify(errors.slice(0, 2)));
+    await close();
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

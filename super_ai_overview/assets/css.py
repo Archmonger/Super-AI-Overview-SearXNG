@@ -779,6 +779,12 @@ INTERACTIVE_CSS = '''
                         @media (prefers-reduced-motion: reduce) {
                             .sxng-user-msg-row { animation: none; }
                             .sxng-user-msg-edit { transition: none; }
+                            /* The footer entrance is the same class of motion as the
+                               row's: kill it outright. opacity: 1 is load-bearing --
+                               the base rule's opacity: 0 exists only to be filled
+                               forward by the animation, so disabling the animation
+                               without it would strand the composer invisible. */
+                            .sxng-footer { animation: none; opacity: 1; }
                         }
 
                         /* ------------------------------------------------------------------
@@ -901,11 +907,24 @@ INTERACTIVE_CSS = '''
                             color: var(--sxng-thought-meta, rgba(var(--color-base-font-rgb, 68, 68, 68), 0.5));
                         }
                         /* Live dot sits at the head of the row, so nothing shifts when
-                           reasoning ends and the chevron takes its place. */
-                        .sxng-reasoning-live summary .sxng-thought-dot {
+                           reasoning ends and the chevron takes its place. The base
+                           rule keeps the dot's box reserved in BOTH states: sizing it
+                           only under .sxng-reasoning-live let the dot collapse to
+                           zero width when the class came off, and the chevron jumped
+                           ~0.42rem at the exact moment the answer finalized. opacity
+                           (not width/display) carries the off state; the pulse
+                           animation owns opacity while live, and the reduced-motion
+                           block restores a visible 0.75. order: -1 puts the dot
+                           ahead of the summary::before label, which generates as
+                           the first child box -- "head of the row" means head. */
+                        .sxng-thought-dot {
+                            order: -1;
                             flex: 0 0 auto;
                             width: 0.42rem; height: 0.42rem;
                             border-radius: 50%;
+                            opacity: 0;
+                        }
+                        .sxng-reasoning-live summary .sxng-thought-dot {
                             background: var(--sxng-thought-accent, var(--color-result-link-font, #000bbb));
                             animation: sxng-thought-pulse 1.25s ease-in-out infinite;
                         }

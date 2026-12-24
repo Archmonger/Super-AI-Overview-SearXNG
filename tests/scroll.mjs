@@ -33,14 +33,19 @@ console.log('\n--- overflow behaviour: long line scrolls, header stays pinned --
         const pre = w.querySelector('pre.sxng-md-pre');
         const btn = w.querySelector('button.sxng-code-copy');
         const ps = getComputedStyle(pre);
+        /* Horizontal metrics on purpose: the scroll under test is a horizontal
+           scrollLeft of the pre, and the regression this guards is a header that
+           travels WITH the scrolling content. A `.top` delta measured across a
+           horizontal scroll is 0 for every possible header position, so it can
+           never fail; the `.left` delta can. */
         const b0 = {
-            headTop: head.getBoundingClientRect().top,
+            headLeft: head.getBoundingClientRect().left,
             codeLeft: pre.querySelector('code').getBoundingClientRect().left,
             btnLeft: btn.getBoundingClientRect().left,
         };
         pre.scrollLeft = 120;
         const b1 = {
-            headTop: head.getBoundingClientRect().top,
+            headLeft: head.getBoundingClientRect().left,
             codeLeft: pre.querySelector('code').getBoundingClientRect().left,
             btnLeft: btn.getBoundingClientRect().left,
         };
@@ -50,7 +55,7 @@ console.log('\n--- overflow behaviour: long line scrolls, header stays pinned --
             clientWidth: pre.clientWidth,
             scrollApplied: pre.scrollLeft,
             contentShift: Math.round(b0.codeLeft - b1.codeLeft),
-            headMoved: Math.round(b1.headTop - b0.headTop),
+            headDrift: Math.round(b1.headLeft - b0.headLeft),
             btnDrift: Math.round(b1.btnLeft - b0.btnLeft),
             overflowX: ps.overflowX,
             whiteSpace: getComputedStyle(pre.querySelector('code')).whiteSpace,
@@ -60,7 +65,8 @@ console.log('\n--- overflow behaviour: long line scrolls, header stays pinned --
     ok(r.canScroll, 'long line makes the pre horizontally scrollable', r.scrollWidth + '/' + r.clientWidth);
     ok(r.contentShift === 120, 'code content shifted left by the scroll amount (element box itself does not move)', 'shift=' + r.contentShift);
     ok(r.scrollApplied === 120, 'scrollLeft took effect', String(r.scrollApplied));
-    ok(r.headMoved === 0, 'header did NOT move when the code scrolled', 'moved=' + r.headMoved);
+    ok(r.headDrift === 0, 'header did NOT move horizontally when the code scrolled', 'drift=' + r.headDrift);
+    ok(r.btnDrift === 0, 'copy button did not slide with the code scroll', 'drift=' + r.btnDrift);
     ok(r.overflowX === 'auto', 'pre overflow-x is auto', r.overflowX);
     ok(r.whiteSpace === 'pre', 'code still white-space:pre (no wrap)', r.whiteSpace);
     ok(r.wrapOverflow === 'hidden', 'wrapper clips (rounded corners preserved)', r.wrapOverflow);

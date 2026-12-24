@@ -213,7 +213,7 @@ def recover_emitter_pair():
     closing = [t for t in uniq if '/' in t]
     if len(opening) != 1 or len(closing) != 1:
         raise SystemExit("expected one emitted opening and one closing marker, got %d/%d from %s"
-                         % (len(opening), len(closing), PATH))
+                         % (len(opening), len(closing), PKG_ROOT))
     return opening[0], closing[0]
 
 
@@ -811,6 +811,103 @@ try:
     ck("a truncated finish reason still refuses",
        put_answer(probe_q + " three", "en-US", ANSWER, "length") is False
        and answer_of(probe_q + " three", "en-US") is None)
+
+    # ======================= 10. malformed bodies, and the cache scrub order
+    print("=== 10. the routes reject malformed bodies, and the cache scrubs in client order ===")
+    # Regressions from the 2026-12 latent-bug review (tree-cc506eb6be8af96f):
+    #  - /stream trusted the types of q/context/prev_answer: a non-string
+    #    crashed the handler (slice / re.findall / strip) as an unhandled 500.
+    #  - /auxiliary-search ran .strip() on the query OUTSIDE its try/log
+    #    boundary, so a non-string escaped as a bare 500 with no JSON envelope
+    #    and no plugin log line.
+    #  - the cache scrub composed the reasoning machine BEFORE the research
+    #    one, so a literal reasoning opener inside a research payload (a
+    #    verbatim remote title/snippet) truncated the stored answer while the
+    #    client saw it whole -- the cache row and the page diverged.
+    #
+    # The bundled frontend always sends strings, so every case below needs a
+    # hand-crafted body; what is asserted is what the route owes such a
+    # client: a 4xx it can act on, not a stack trace it cannot.
+    conn_m = FakeConn([plain_round(ANSWER)])
+    set_conn(lambda url: (conn_m, '/v1/chat/completions'))
+    m._TOOL_SUPPORT_CACHE.clear()
+    with make_client() as c:
+        for field, bad in (('q', 5), ('q', ['x']), ('context', 5), ('prev_answer', 5)):
+            code_bad, _ = stream_post(c, dict(BASE, **{field: bad}))
+            ck("stream rejects a non-string %s with a 4xx" % field,
+               400 <= code_bad < 500, code_bad)
+        # null is what an absent field looks like on the wire: it coerces to
+        # empty and streams on, it is not a client error.
+        code_null, raw_null = stream_post(c, dict(BASE, q="null-coercion",
+                                                  prev_answer=None, context=None))
+        ck("a null prev_answer/context streams like an absent one",
+           code_null == 200 and ANSWER in raw_null, (code_null, raw_null[:90]))
+
+    # Pin the ORDER the route actually composes, not the two machines in
+    # isolation: recorders wrap the functions the route imported by name, so
+    # a swap back to reasoning-first fails here even though both machines
+    # still work. The body must be consumed inside the recording window --
+    # Flask buffers a streamed response lazily, and the collector only runs
+    # once the client has read it all.
+    order = []
+    real_research = routes.strip_research_spans
+    real_reasoning = routes.strip_reasoning_spans
+    def _rec_research(text):
+        order.append('research')
+        return real_research(text)
+    def _rec_reasoning(text):
+        order.append('reasoning')
+        return real_reasoning(text)
+    routes.strip_research_spans = _rec_research
+    routes.strip_reasoning_spans = _rec_reasoning
+    try:
+        conn_o = FakeConn([plain_round(ANSWER)])
+        set_conn(lambda url: (conn_o, '/v1/chat/completions'))
+        m._TOOL_SUPPORT_CACHE.clear()
+        with make_client('none') as c:
+            stream_post(c, dict(BASE, q="scrub-order-check"))
+    finally:
+        routes.strip_research_spans = real_research
+        routes.strip_reasoning_spans = real_reasoning
+    ck("the cache scrub composes research before reasoning, like the client",
+       order == ['research', 'reasoning'], order)
+
+    # And the composed order really is the safe one. A research payload
+    # carries verbatim remote strings, defanged only against the research
+    # tokens, so a drifted reasoning opener inside one is exactly what a
+    # hostile page can plant. Both directions are asserted: the check has
+    # teeth in both, and a future swap of either machine shows up here.
+    # Markers come from the recovered emitter pair and the research module
+    # -- never written as literals in this file.
+    _payload = ('PRE ' + m.RESEARCH_OPEN_TOKEN + 'capital of france\n'
+                + json.dumps({'s': [{'t': 'x ' + OPEN + ' y'}], 'n': 1},
+                             ensure_ascii=False)
+                + m.RESEARCH_CLOSE_TOKEN + ' POST')
+    research_first = m.strip_reasoning_spans(m.strip_research_spans(_payload))
+    reasoning_first = m.strip_research_spans(m.strip_reasoning_spans(_payload))
+    ck("research-first scrub keeps the text after a drifted opener",
+       'POST' in research_first, mask(research_first)[:90])
+    ck("reasoning-first is the order that loses it (teeth in the other direction)",
+       'POST' not in reasoning_first, mask(reasoning_first)[:90])
+
+    # /auxiliary-search: a non-string query must stay inside the route's
+    # error boundary -- a 4xx in the route's own JSON envelope -- while the
+    # documented blank-query path still answers 200 {'results': []}.
+    if isinstance(attr_of(plg, 'api_key'), str):
+        with make_client() as c:
+            r_bad = c.post('/super-ai-overview/auxiliary-search',
+                           json={'query': 5, 'tk': sign()}, headers=LANG)
+            ck("auxiliary-search rejects a non-string query with a 4xx",
+               400 <= r_bad.status_code < 500, r_bad.status_code)
+            ck("and answers in its own JSON envelope",
+               r_bad.is_json and isinstance(r_bad.get_json(), dict)
+               and 'results' in r_bad.get_json(),
+               r_bad.get_data(as_text=True)[:120])
+            r_empty = c.post('/super-ai-overview/auxiliary-search',
+                             json={'query': '   ', 'tk': sign()}, headers=LANG)
+            ck("a blank query still takes the documented 200 path",
+               r_empty.status_code == 200 and r_empty.get_json() == {'results': []},
+               (r_empty.status_code, r_empty.get_data(as_text=True)[:120]))
 
 finally:
     set_conn(real_conn)

@@ -210,7 +210,7 @@ console.log('\n--- behavior: closed reasoning + answer (dark) ---');
         String(t.durationOnParent));
     ok(t.label === 'Thoughts', 'label switches tense after closing', String(t.label));
     ok(t.summaryText === '', 'summary holds NO text nodes (label is generated)', JSON.stringify(t.summaryText));
-    ok(/" Thoughts "|^"Thoughts"$/.test(String(t.labelContent)) === false || true, 'label computed');
+    ok(/" Thoughts "|^"Thoughts"$/.test(String(t.labelContent)), 'label computed');
     ok(/Thoughts/.test(String(t.labelContent)), '::before renders the label', String(t.labelContent));
     ok(/\d+s/.test(String(t.durationContent)), '::after renders the elapsed time', String(t.durationContent));
     ok(t.bodyText && t.bodyText.includes('forty-two') === false, 'answer text is NOT inside the thought body');

@@ -24,7 +24,7 @@ const SUITES = [
     'mdinline', 'mdcoverage', 'sec', 'gaps', 'regress',
     'thought', 'timeline', 'copy', 'fuzzcopy', 'restore', 'scroll',
     'stream', 'churn', 'cachee2e', 'cite', 'citecache', 'research',
-    'actions', 'useredit',
+    'actions', 'useredit', 'harness-unit',
 ];
 
 function run(name) {

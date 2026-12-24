@@ -73,9 +73,54 @@ INTERACTIVE_JS = r'''
                             } catch (e) { return null; }
                         };
 
-                        document.getElementById('btn-copy').onclick = async (e) => {
-                            const btn = e.currentTarget;
-                            const originalContent = btn.innerHTML;
+                        /* The resting icon and title, captured ONCE at setup. A
+                           per-click capture reads whatever the button shows at
+                           CLICK time: click twice inside the success flash and
+                           the second click captures the checkmark as its
+                           "original", so the last restore timer pins the button
+                           on the success icon forever. A stable reference also
+                           makes the __copyTimer guard below sufficient on its
+                           own. */
+                        const copyBtn = document.getElementById('btn-copy');
+                        const COPY_ICON = copyBtn.innerHTML;
+                        const COPY_TITLE = copyBtn.getAttribute('title');
+                        const COPY_DONE_ICON = '<svg viewBox="0 0 24 24" style="color:#a3be8c;"><path d="M9 16.17L4.83 12L3.41 13.41L9 19L21 7L19.59 5.59L9 16.17Z"/></svg>';
+                        const COPY_FAIL_ICON = '<svg viewBox="0 0 24 24" style="color:#bf616a;"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>';
+
+                        /* execCommand fallback, mirroring the code-copy sibling
+                           in citation_helper.py: navigator.clipboard is a
+                           secure-context-only API and SearXNG is very often
+                           plain http:// on a LAN where it is simply absent. */
+                        function legacyCopyText(text, onSuccess, onFail) {
+                            let ta = null;
+                            try {
+                                ta = document.createElement('textarea');
+                                ta.value = text;
+                                ta.setAttribute('readonly', '');
+                                ta.setAttribute('aria-hidden', 'true');
+                                /* Offscreen rather than display:none -- some
+                                   browsers refuse to copy from a non-rendered
+                                   element. */
+                                ta.style.position = 'fixed';
+                                ta.style.top = '-1000px';
+                                ta.style.left = '-1000px';
+                                ta.style.opacity = '0';
+                                document.body.appendChild(ta);
+                                ta.select();
+                                ta.setSelectionRange(0, ta.value.length);
+                                const done = document.execCommand && document.execCommand('copy');
+                                if (done) onSuccess(); else onFail();
+                                return done;
+                            } catch (err) {
+                                onFail();
+                                return false;
+                            } finally {
+                                if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
+                            }
+                        }
+
+                        copyBtn.onclick = async (e) => {
+                            const btn = e.currentTarget || copyBtn;
                             // Markdown turns the answer into block elements, so copy has to
                             // walk the tree instead of reading top-level spans; block tags
                             // become newlines so the clipboard keeps the visible structure.
@@ -108,9 +153,42 @@ INTERACTIVE_JS = r'''
                             };
                             const text = Array.from(data.childNodes).map(blockText).join('')
                                 .replace(/\n{3,}/g, '\n\n').trim();
-                            await navigator.clipboard.writeText(text);
-                            btn.innerHTML = '<svg viewBox="0 0 24 24" style="color:#a3be8c;"><path d="M9 16.17L4.83 12L3.41 13.41L9 19L21 7L19.59 5.59L9 16.17Z"/></svg>';
-                            setTimeout(() => btn.innerHTML = originalContent, 2000);
+                            const flash = () => {
+                                btn.innerHTML = COPY_DONE_ICON;
+                                /* A previous failed copy leaves its error text
+                                   behind; a successful retry must clear it. */
+                                btn.setAttribute('title', COPY_TITLE);
+                                /* One pending restore per button, cleared on
+                                   every click: a re-click inside the flash
+                                   window must not leave the earlier restore
+                                   queued, or the later timer re-applies a
+                                   stale icon. */
+                                clearTimeout(btn.__copyTimer);
+                                btn.__copyTimer = setTimeout(() => {
+                                    btn.innerHTML = COPY_ICON;
+                                    btn.__copyTimer = null;
+                                }, 2000);
+                            };
+                            const fail = () => {
+                                btn.innerHTML = COPY_FAIL_ICON;
+                                btn.setAttribute('title', 'Copy failed - clipboard unavailable');
+                                clearTimeout(btn.__copyTimer);
+                                btn.__copyTimer = setTimeout(() => {
+                                    btn.innerHTML = COPY_ICON;
+                                    btn.setAttribute('title', COPY_TITLE);
+                                    btn.__copyTimer = null;
+                                }, 2000);
+                            };
+                            /* Same rule the code-copy sibling follows: the async
+                               clipboard needs a secure context; where it is
+                               absent, or its writeText rejects, fall back to
+                               execCommand -- and a rejection is handled, never
+                               left to die as an unhandled promise. */
+                            if (navigator.clipboard && window.isSecureContext) {
+                                navigator.clipboard.writeText(text).then(flash).catch(() => legacyCopyText(text, flash, fail));
+                            } else {
+                                legacyCopyText(text, flash, fail);
+                            }
                         };
 
                         document.getElementById('btn-regen').onclick = async () => {
@@ -125,6 +203,13 @@ INTERACTIVE_JS = r'''
                                Sources reset with it: a follow-up appends freshly
                                fetched urls, and citations in a fresh initial answer
                                must resolve against the original result set. */
+                            /* Regenerate wipes the thread, which destroys any
+                               open editor with it -- so reset the edit state
+                               FIRST. Left set, editState.open would make
+                               beginEdit()'s guard reject every later pencil
+                               click and the edit pencil would be permanently
+                               dead for the page. */
+                            endEdit();
                             data.innerHTML = '<span class="sxng-cursor"></span>';
                             footer.style.display = 'none';
 
@@ -163,9 +248,15 @@ INTERACTIVE_JS = r'''
                         const handleAction = async (e) => {
                             if (e) e.preventDefault();
                             const val = input.value.trim();
-                            
-                            conversation.turns.push({role: 'user', content: val, ts: Date.now()});
-                            
+
+                            /* Read the history BEFORE any new turn is recorded:
+                               prev_answer is the thread as it stands, and the
+                               new question travels as `q`. An empty Continue
+                               records no turn at all -- pushing an empty one up
+                               front would ride along in every later history as
+                               an empty "Q:" line the reader never wrote, and
+                               the next thread rebuild would sprout a phantom
+                               empty user bubble. */
                             const currentText = historyText(conversation.turns);
 
                             input.value = '';
@@ -179,7 +270,8 @@ INTERACTIVE_JS = r'''
                             if (val) {
                                 const cursor = data.querySelector('.sxng-cursor');
                                 if (cursor) cursor.remove();
-                                /* conversation.turns was already pushed above, so the new
+                                conversation.turns.push({role: 'user', content: val, ts: Date.now()});
+                                /* conversation.turns was pushed just above, so the new
                                    turn's index is its length minus one. Recorded at creation
                                    because nothing downstream can recompute it: the opening
                                    question gets no bubble, so "Nth bubble" is not "Nth user

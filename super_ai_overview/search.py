@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import time
 import typing
 from urllib.parse import urlparse
@@ -358,25 +359,43 @@ class SearchMixin:
             stream_q = 'overrideQ || q_init' if is_interactive else 'q_init'
             stream_body = f'''prev_answer: prevAnswer''' if is_interactive else ''
             
-            js_code = FRONTEND_JS_TEMPLATE \
-                .replace("__IS_INTERACTIVE__", 'true' if is_interactive else 'false') \
-                .replace("__TK__", js_tk) \
-                .replace("__SCRIPT_ROOT__", js_script_root) \
-                .replace("__CITATION_HELPER_JS__", CITATION_HELPER_JS) \
-                .replace("__HIDE_NATIVE_JS__", hide_native_js) \
-                .replace("__INTERACTIVE_JS_INIT__", interactive_js_init) \
-                .replace("__STREAM_FN_SIG__", stream_fn_sig) \
-                .replace("__STREAM_Q__", stream_q) \
-                .replace("__STREAM_BODY__", ', ' + stream_body if stream_body else '') \
-                .replace("__INTERACTIVE_JS_COMPLETE__", interactive_js_complete) \
-                .replace("__JS_LANG__", js_lang) \
-                .replace("__JS_URLS__", js_urls) \
-                .replace("__JS_SOURCES__", js_sources) \
-                .replace("__RESEARCH_OPEN__", json.dumps(RESEARCH_OPEN_TOKEN)) \
-                .replace("__RESEARCH_CLOSE__", json.dumps(RESEARCH_CLOSE_TOKEN)) \
-                .replace('"__CITE_REASON__"', js_cite_reason) \
-                .replace("__B64_CONTEXT__", js_b64_context) \
-                .replace("__JS_Q__", js_q)
+            # One-pass template fill. The old chain of .replace() calls let each
+            # later step rewrite token-like text inside values already substituted:
+            # a result whose title carries the literal "__JS_Q__" (engine-controlled
+            # page metadata) corrupted the JSON string it had been embedded into,
+            # and the whole inline script died on a syntax error. A single regex
+            # pass with a literal lookup table never rescans substituted values,
+            # so result metadata stays verbatim inside the delivered JS.
+            # The citation helper carries its own quoted "__CITE_REASON__"
+            # placeholder (citation_helper.py) that the template itself does not
+            # contain, so it is filled before injection -- the single pass must
+            # not see (and must not rewrite) anything inside the values it
+            # substitutes.
+            cite_helper_js = CITATION_HELPER_JS.replace('"__CITE_REASON__"', js_cite_reason)
+            js_tokens = {
+                "__IS_INTERACTIVE__": 'true' if is_interactive else 'false',
+                "__TK__": js_tk,
+                "__SCRIPT_ROOT__": js_script_root,
+                "__CITATION_HELPER_JS__": cite_helper_js,
+                "__HIDE_NATIVE_JS__": hide_native_js,
+                "__INTERACTIVE_JS_INIT__": interactive_js_init,
+                "__STREAM_FN_SIG__": stream_fn_sig,
+                "__STREAM_Q__": stream_q,
+                "__STREAM_BODY__": ', ' + stream_body if stream_body else '',
+                "__INTERACTIVE_JS_COMPLETE__": interactive_js_complete,
+                "__JS_LANG__": js_lang,
+                "__JS_URLS__": js_urls,
+                "__JS_SOURCES__": js_sources,
+                "__RESEARCH_OPEN__": json.dumps(RESEARCH_OPEN_TOKEN),
+                "__RESEARCH_CLOSE__": json.dumps(RESEARCH_CLOSE_TOKEN),
+                "__B64_CONTEXT__": js_b64_context,
+                "__JS_Q__": js_q,
+            }
+            js_code = re.sub(
+                '|'.join(re.escape(t) for t in sorted(js_tokens, key=len, reverse=True)),
+                lambda m: js_tokens[m.group(0)],
+                FRONTEND_JS_TEMPLATE,
+            )
 
             html_payload = f'''
                 <article id="sxng-stream-box" class="answer" style="display:none;">
@@ -732,7 +751,13 @@ class SearchMixin:
                             --sxng-field-bg: #393b42;
                             --sxng-field-bg-hover: #3f414a;
                             --sxng-field-border: #464948;
-                            --sxng-field-border-focus: #464948;
+                            /* Must be visibly different from --sxng-field-border:
+                               .sxng-input:focus removes the UA outline, so this
+                               border swap IS the focus indicator (WCAG 2.4.7 --
+                               identical values once made dark-theme keyboard
+                               focus invisible). Same accent blue the title icon
+                               and the reasoning dot use. */
+                            --sxng-field-border-focus: #7aacff;
                             --sxng-field-text: #9ea0aa;
                             --sxng-field-text-focus: #e5e7ef;
                             --sxng-send-bg: #336ef3;
@@ -808,7 +833,10 @@ class SearchMixin:
                                 --sxng-field-bg: #393b42;
                                 --sxng-field-bg-hover: #3f414a;
                                 --sxng-field-border: #464948;
-                                --sxng-field-border-focus: #464948;
+                                /* Differs from the resting border on purpose: this
+                                   swap is the dark-theme focus indicator (WCAG
+                                   2.4.7), matching the theme-dark block above. */
+                                --sxng-field-border-focus: #7aacff;
                                 --sxng-field-text: #9ea0aa;
                                 --sxng-field-text-focus: #e5e7ef;
                                 --sxng-send-bg: #336ef3;

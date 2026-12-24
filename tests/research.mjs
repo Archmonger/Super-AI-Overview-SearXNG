@@ -12,7 +12,11 @@
  * -- a citation menu pointing at the wrong domain is a worse failure than no
  * menu at all.
  */
+import fs from 'fs';
 import http from 'http';
+import path from 'path';
+import { execFileSync } from 'child_process';
+import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer';
 import { cardHtml, RESEARCH_OPEN, RESEARCH_CLOSE, THINK_OPEN, THINK_CLOSE } from './parts.mjs';
 
@@ -700,7 +704,12 @@ const snapshot = () => {
         'clipboard holds the answer prose', String(clip).slice(0, 60));
     ok(!/secret internal query/.test(clip || ''), 'research query not copied', String(clip).slice(0, 80));
     ok(!/Copy title/.test(clip || ''), 'fetched titles not copied');
-    ok(!/[[\]]/.test((clip || '').replace(/\[\d/, '').replace(/ Researching| Researched/, '')) || !/research/i.test(clip || ''),
+    /* Furniture is ANY fragment of the delimiter, not just the whole token: a
+       partial leak ("[[sx", a bare "[[") carries no "research" word, so an
+       assertion that also passes on the word's absence lets fragments through.
+       Doubled brackets are the delimiter's fingerprint and never legitimate
+       answer text here; single-bracket citations like [9] stay allowed. */
+    ok(!/\[\[|\]\]/.test(clip || '') && !/sxng/i.test(clip || ''),
         'no research furniture copied');
     ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
     await browser.close();
@@ -759,13 +768,17 @@ function heldPrefixes() {
     /* Two orderings of the second read, because they exercise different halves of
        the composition. `think-then-span` is what the generator actually emits, and
        either machine order survives it. `span-then-think` is the case that decides
-       the ordering: the buffer's earliest marker is then a research one, so the
-       research scanner MUST get the first pass. Swap the two calls in drainStream
-       and the reasoning machine reaches that buffer first, reads the whole span as
-       the text preceding a thinking block, and flushes it -- markers, query and
-       source JSON -- into the answer. That is the reported bug, and it is the only
-       case that catches it: the suite stayed green through that swap until this
-       fixture was added. */
+       what protects the composition: the buffer's earliest marker is a research
+       one, and what keeps it safe is the reasoning machine's defer rule
+       (`if (rsxNext < thNext) return;` in consumeReasoningSpans) -- it stands the
+       machine down whenever a research marker sits earlier in the buffer, so the
+       order of the two calls in drainStream is behavior-neutral and this fixture
+       does NOT police that order. What it does catch is the defer rule's removal:
+       with the rule gone the reasoning machine reaches the span-first buffer,
+       reads the whole span as the text preceding a thinking block, and flushes it
+       -- markers, query and source JSON -- into the answer. Verified by mutation:
+       deleting the rule alone turns the assertions below red (5 failures; the
+       review's runs measured 59 with the drainStream calls also reordered). */
     const SCENARIOS = [
         ['think-then-span', THINK_OPEN + THOUGHT_B + THINK_CLOSE + SPAN_B + ANSWER,
             'think,search,think,search'],
@@ -926,6 +939,74 @@ function heldPrefixes() {
         JSON.stringify(r.rungs.map((x) => x.body)));
     ok(errors.length === 0, 'no page errors', errors.slice(0, 2).join('|'));
     await browser.close();
+}
+
+/* ---------- 11. server-side contracts: defang fixed point, query normalisation ---------- */
+{
+    console.log('\n=== SERVER-SIDE CONTRACTS (research.py) ===');
+    /* Neither function below ever reaches the browser: defang runs on remote
+       source rows and model output before they are streamed, and the
+       normaliser runs on the query the model handed the engine. The browser
+       half above cannot see them, so the suite shells out to the host python3
+       -- already a test dependency of this repo (npm run test:py). The
+       package is resolved the way parts.mjs resolves it, so a run pointed at
+       a mutated SXA_PKG copy tests that copy. */
+    const raw = process.env.SXA_PKG;
+    let parent;
+    if (!raw) parent = fileURLToPath(new URL('..', import.meta.url));
+    else {
+        const base = path.resolve(raw);
+        const nested = path.join(base, 'super_ai_overview');
+        parent = fs.existsSync(path.join(nested, '__init__.py')) ? base : path.dirname(base);
+    }
+    const script = `
+import sys
+sys.path.insert(0, ${JSON.stringify(parent)})
+from super_ai_overview.research import (defang_research_tokens, strip_research_spans,
+                                        _normalise_search_query, RESEARCH_OPEN_TOKEN,
+                                        RESEARCH_CLOSE_TOKEN)
+checks = []
+# BUG-01 regression: excision must reach the fixed point. Deleting a token
+# occurrence can splice debris into a fresh full token, so a capped number of
+# passes returns a string that still contains the delimiter the client keys on
+# -- and strip_research_spans then swallows the answer behind it.
+B = RESEARCH_OPEN_TOKEN[:-1]
+S = B * 9 + RESEARCH_OPEN_TOKEN + ']' * 9
+out = defang_research_tokens(S)
+checks.append(('defang reaches a fixed point (no full token left)',
+               RESEARCH_OPEN_TOKEN not in out and RESEARCH_CLOSE_TOKEN not in out))
+checks.append(('defanged debris cannot swallow the answer',
+               'REAL ANSWER' in strip_research_spans(out + ' REAL ANSWER')))
+checks.append(('defang still excises an ordinary token',
+               defang_research_tokens('hi' + RESEARCH_OPEN_TOKEN + 'there') == 'hithere'))
+# BUG-21 regression: the colon-prefixed forms the docstring itself names,
+# plus the non-colon forms that already worked (they must not regress).
+for raw_q, want in [
+        ('Search for: capital of France', 'capital of France'),
+        ('search for: capital of France', 'capital of France'),
+        ('Look up: weather in Paris', 'weather in Paris'),
+        ('Find: best python books', 'best python books'),
+        ('Please search for: quantum computing', 'quantum computing'),
+        ('Search for capital of France', 'capital of France'),
+        ('look up weather', 'weather'),
+        ('find out about Rome', 'Rome')]:
+    checks.append(('normalise %r' % raw_q, _normalise_search_query(raw_q) == want))
+for m, c in checks:
+    print(('ok  ' if c else 'BAD ') + m)
+sys.exit(0 if all(c for _, c in checks) else 1)
+`;
+    let out = '', err = '', code = 0;
+    try {
+        out = execFileSync('python3', ['-c', script], { encoding: 'utf8', cwd: parent });
+    } catch (e) {
+        code = typeof e.status === 'number' ? e.status : -1;
+        out = e.stdout || '';
+        err = e.stderr || String(e);
+    }
+    const lines = out.split('\n').filter((l) => l.startsWith('ok  ') || l.startsWith('BAD '));
+    for (const l of lines) ok(l.startsWith('ok'), 'server contract: ' + l.slice(4).trim());
+    ok(code === 0 && lines.length === 11, 'the python contract script ran all checks',
+        (err || out).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 300));
 }
 
 console.log(`\n${fail ? 'FAILED' : 'PASSED'} ${pass} passed, ${fail} failed`);

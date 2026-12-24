@@ -5,6 +5,7 @@
    overflow:hidden ancestor -- none of which jsdom computes. The answer is
    streamed, so the badges are built by the same code path a reader sees. */
 import { spyClipboard, wrap } from './harness.mjs';
+import { JSDOM } from 'jsdom';
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => {
@@ -25,7 +26,7 @@ const A = {
     ],
 };
 
-const { cardHtml, ICSS } = await import('./parts.mjs');
+const { cardHtml, ICSS, HELPER } = await import('./parts.mjs');
 
 async function withCard(answer, theme = 'light', extra = {}) {
     /* Bypass harness.open(): it hardcodes cardHtml defaults, and these tests
@@ -1597,6 +1598,140 @@ console.log('\n=== STREAMING ===');
         check('split marker becomes exactly one badge', r.pills === 1, JSON.stringify(r));
         check('split marker leaves no literal digits', !/\[\d/.test(r.text), JSON.stringify(r.text));
     } finally { await t.close(); }
+}
+
+/* ------------------------------------------- markdown renderer regressions
+   BUG-27..32 (pinned HEAD 23c84e0): link-destination parens, ordered-list
+   start numbers, streaming fence leading blank line, fence de-indent (both
+   markers), closing-hash-only headings. Evaluated against the REAL shipped
+   CITATION_HELPER_JS in jsdom -- same extraction as mdcoverage.mjs, so these
+   pin the code that deploys, not a transcription. */
+console.log('\n=== MARKDOWN REGRESSIONS (BUG-27..32) ===');
+{
+    const dom = new JSDOM('<!doctype html><body></body>');
+    const doc = dom.window.document;
+    const api = new Function('document', 'window', 'sources', 'script_root',
+        HELPER + '\nreturn { renderMarkdown, renderInline, mdStreamBlockEl, mdCodeContentEl, appendCodeLine, mdFenceDedent };')(
+        doc, dom.window, [], '/');
+
+    const oneShotCodeText = (text) => {
+        const box = doc.createElement('div');
+        box.appendChild(api.renderMarkdown(text, []));
+        const code = box.querySelector('code.sxng-md-codeblock');
+        return code ? code.textContent : null;
+    };
+    const headingText = (text) => {
+        const box = doc.createElement('div');
+        box.appendChild(api.renderMarkdown(text, []));
+        const h = box.querySelector('.sxng-md-h');
+        return h ? h.textContent : null;
+    };
+    /* Mirror of the frontend streaming commit path (frontend_js.py
+       appendMdLine/openFence): opener via renderMarkdown, body lines via
+       appendCodeLine. `strip` applies mdFenceDedent exactly as the fixed
+       caller must (record the opener indent, dedent before appending). */
+    const streamFenceCodeText = (openerLine, bodyLines, strip) => {
+        const frag = api.renderMarkdown(openerLine, []);
+        const holder = doc.createElement('div');
+        holder.className = 'sxng-md-blk';
+        Array.from(frag.childNodes).forEach(n => holder.appendChild(n));
+        const pre = api.mdStreamBlockEl(holder.firstElementChild);
+        if (!pre || pre.tagName !== 'PRE') throw new Error('streaming: opener did not open a fence card');
+        const codeEl = api.mdCodeContentEl(pre);
+        for (const line of bodyLines) {
+            api.appendCodeLine(codeEl, strip === undefined ? line : api.mdFenceDedent(line, strip));
+        }
+        return codeEl.textContent;
+    };
+
+    /* BUG-27: balanced parens belong to the destination; unbalanced stays literal. */
+    {
+        const box = doc.createElement('div');
+        box.appendChild(api.renderInline('[x](https://en.wikipedia.org/wiki/Foo_(bar))', []));
+        const anchors = box.querySelectorAll('a');
+        check('BUG-27: balanced-paren link keeps the FULL destination',
+            anchors.length === 1
+            && anchors[0].getAttribute('href') === 'https://en.wikipedia.org/wiki/Foo_(bar)',
+            box.innerHTML);
+        check('BUG-27: no stray ")" text outside the link', box.textContent === 'x', box.textContent);
+        const box2 = doc.createElement('div');
+        box2.appendChild(api.renderInline('[y](https://ex.com/Foo_(bar)', []));
+        const href2 = box2.querySelector('a') && box2.querySelector('a').getAttribute('href');
+        check('BUG-27: unbalanced destination never yields a truncated href',
+            !(href2 && href2 !== 'https://ex.com/Foo_(bar)'), 'href=' + JSON.stringify(href2));
+        const box3 = doc.createElement('div');
+        box3.appendChild(api.renderInline('plain [1] link', []));
+        check('BUG-27: citation markers still tokenize after the parser change',
+            box3.querySelectorAll('.sxng-cite').length === 1, box3.innerHTML);
+    }
+
+    /* BUG-28: ordered lists keep their first ordinal; both marker forms. */
+    {
+        const olOf = (text) => {
+            const box = doc.createElement('div');
+            box.appendChild(api.renderMarkdown(text, []));
+            return box.querySelector('ol');
+        };
+        check('BUG-28: "3." list carries start="3"',
+            !!olOf('3. third\n4. fourth') && olOf('3. third\n4. fourth').getAttribute('start') === '3');
+        check('BUG-28: "2)" list carries start="2"',
+            !!olOf('2) second\n3) third') && olOf('2) second\n3) third').getAttribute('start') === '2');
+        check('BUG-28: a list starting at 1 carries no start attribute',
+            olOf('1. a\n2. b').hasAttribute('start') === false);
+    }
+
+    /* BUG-29: a leading blank line inside a streamed fence survives. */
+    {
+        const oneShot = oneShotCodeText('```js\n\nconst x = 1;\n```');
+        const streamed = streamFenceCodeText('```js', ['', 'const x = 1;']);
+        check('BUG-29: one-shot keeps the blank first line as content',
+            oneShot === '\nconst x = 1;', JSON.stringify(oneShot));
+        check('BUG-29: streamed fence body equals the one-shot fence body',
+            streamed === oneShot, 'streamed=' + JSON.stringify(streamed));
+        const plain = streamFenceCodeText('```js', ['a', '', 'b']);
+        check('BUG-29: interior blank lines keep their separators too',
+            plain === 'a\n\nb', JSON.stringify(plain));
+    }
+
+    /* BUG-30: the shared dedent helper the streaming caller uses. The
+       frontend_js.py openFence caller now records the opener indent
+       (openFence.strip) and runs body lines through mdFenceDedent before
+       appendCodeLine; end-to-end parity is pinned in tests/stream.mjs
+       (real-browser, chunk sizes 1/5/200). This block pins the helper API
+       itself: dedent stays at the caller, NOT inside appendCodeLine,
+       because a second dedent pass there would double-strip a body line
+       that already carries extra indent ("    x" with strip=2 must end
+       as "  x", exactly as the one-shot join produces). */
+    {
+        check('BUG-30: mdFenceDedent strips exactly the opener indent',
+            api.mdFenceDedent('  code', 2) === 'code'
+            && api.mdFenceDedent('    deeper', 2) === '  deeper'
+            && api.mdFenceDedent('code', 2) === 'code'
+            && api.mdFenceDedent('  code', 0) === '  code');
+        const oneShot = oneShotCodeText('  ```\n  code\n  ```');
+        const strip = '  ```'.match(/^\s*/)[0].length;
+        const streamed = streamFenceCodeText('  ```', ['  code'], strip);
+        check('BUG-30: one-shot de-indents by the opening fence indent',
+            oneShot === 'code', JSON.stringify(oneShot));
+        check('BUG-30: caller applying mdFenceDedent matches the one-shot body',
+            streamed === oneShot, 'streamed=' + JSON.stringify(streamed));
+    }
+
+    /* BUG-31: indented tilde fences de-indent like backtick fences. */
+    {
+        check('BUG-31: indented ~~~ fence content is de-indented',
+            oneShotCodeText('  ~~~\n  code\n  ~~~') === 'code');
+        check('BUG-31: indented ``` fence content still de-indents',
+            oneShotCodeText('  ```\n  code\n  ```') === 'code');
+    }
+
+    /* BUG-32: closing-hash-only headings are empty; real closers still strip. */
+    {
+        check('BUG-32: "## ##" renders an empty heading', headingText('## ##') === '');
+        check('BUG-32: "## Closed ##" still strips to "Closed"', headingText('## Closed ##') === 'Closed');
+        check('BUG-32: "## C#" keeps the trailing hash (not a closer)', headingText('## C#') === 'C#');
+        check('BUG-32: "## Keep#hash" keeps its hashes', headingText('## Keep#hash') === 'Keep#hash');
+    }
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');

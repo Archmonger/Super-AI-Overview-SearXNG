@@ -34,18 +34,31 @@ const SOURCES = [
 const CACHED = 'Solar wind excites atmospheric gases [1]. Displays cluster near the poles [1, 2][3]. '
     + 'The colours depend on altitude and gas [2]. Unverified claim [99] and general knowledge [*].';
 
-const cacheBroken = false;
+/* Distinguishable fallback answer served by /stream when cacheBroken is set,
+   so a fall-through page can be told apart from a cached paint. */
+const FALLBACK_TEXT = 'This fallback answer is served after the cache route failed.';
+
+/* Live mutation flag, mirroring cachee2e.mjs: flipping it to `true` 500s the
+   cached-answer route and the frontend must fall through to generation (the
+   CACHE OUTAGE FALL-THROUGH section below pins that). It used to be a dead
+   declaration with zero references -- flipping it changed nothing, which is a
+   false-green mechanism for any mutation campaign keyed on it. */
+let cacheBroken = false;
 const srv = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
     if (u.pathname === '/super-ai-overview/cached-answer') {
+        if (cacheBroken) { res.writeHead(500, { 'Content-Type': 'text/plain' }); res.end('boom'); return; }
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ answer: CACHED, created_at: 1, age_sec: 1.0 }));
         return;
     }
     if (u.pathname === '/super-ai-overview/stream') {
-        /* Must never be reached: a cache hit should not spend a generation. */
+        /* A healthy run must never reach here: a cache hit spends no
+           generation. With cacheBroken the cached route 500s and the
+           frontend falls through to generation, so this serves the
+           distinguishable fallback answer instead. */
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.end('STREAM_SHOULD_NOT_BE_CALLED');
+        res.end(cacheBroken ? FALLBACK_TEXT : 'STREAM_SHOULD_NOT_BE_CALLED');
         return;
     }
     if (u.pathname === '/favicon_proxy') {
@@ -195,6 +208,47 @@ if (menu) {
 }
 
 ok(errors.length === 0, 'no page errors', JSON.stringify(errors.slice(0, 3)));
+
+/* ---- CACHE OUTAGE FALL-THROUGH: makes cacheBroken a LIVE mutation point ----
+   cachee2e.mjs gates the same flag over a 500 on the cached-answer route and
+   asserts the frontend falls through to generation. Wired here too, so
+   flipping the flag to `true` actually breaks the cached route and this
+   section turns red if the fall-through path regresses. */
+console.log('\n=== CACHE OUTAGE FALL-THROUGH (cacheBroken coverage) ===');
+{
+    cacheBroken = true;
+    const p2 = await browser.newPage();
+    const p2errors = [], p2reqs = [];
+    p2.on('pageerror', e => p2errors.push(String(e)));
+    p2.on('console', m => { if (m.type() === 'error') p2errors.push('console: ' + m.text()); });
+    p2.on('request', r => p2reqs.push(r.url()));
+    await p2.setViewport({ width: 1100, height: 900 });
+    await p2.goto(`${base}/search?q=aurora&n=${Math.random()}`, { waitUntil: 'domcontentloaded' });
+    let st2 = null, stable2 = 0, len2 = -1;
+    const t2 = Date.now();
+    while (Date.now() - t2 < 20000) {
+        st2 = await p2.evaluate(() => {
+            const box = document.getElementById('sxng-stream-box');
+            const data = document.getElementById('sxng-stream-data');
+            if (!box || !data) return { shown: false, done: false, len: 0 };
+            return { shown: box.style.display !== 'none', done: !data.querySelector('.sxng-cursor'),
+                     len: data.textContent.trim().length };
+        }).catch(() => null);
+        if (st2 && st2.shown && st2.done && st2.len > 20) {
+            stable2 = (st2.len === len2) ? stable2 + 1 : 0; len2 = st2.len;
+            if (stable2 >= 2) break;
+        } else { stable2 = 0; len2 = -1; }
+        await new Promise(r => setTimeout(r, 150));
+    }
+    ok(p2reqs.some(x => x.includes('/super-ai-overview/cached-answer')), 'outage: the cache was asked first', JSON.stringify(p2reqs.slice(0, 4)));
+    ok(p2reqs.some(x => x.includes('/super-ai-overview/stream')), 'outage: fell through to generation', JSON.stringify(p2reqs.slice(0, 6)));
+    const txt2 = await p2.evaluate(() => (document.getElementById('sxng-stream-data') || {}).textContent || '');
+    ok(txt2.includes(FALLBACK_TEXT), 'outage: the fallback answer rendered', JSON.stringify(txt2.slice(0, 120)));
+    ok(!p2errors.some(e => !/500|Failed to load resource/.test(e)), 'outage: only the expected cache 500 surfaced', JSON.stringify(p2errors.slice(0, 3)));
+    await p2.close();
+    cacheBroken = false;
+}
+
 await browser.close();
 srv.close();
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
