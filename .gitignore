@@ -1,0 +1,23 @@
+# node_modules with a trailing slash matches directories only; in this checkout
+# it may be a symlink to a shared install, which the slash form does not catch.
+node_modules
+node_modules/
+*.log
+.DS_Store
+__pycache__/
+*.pyc
+
+# Local scratch: screenshots and one-off probes.
+/tools/scratch/
+*.png
+
+# Written into the working tree by the tooling that drives this repo, and by
+# npm against a shared install. Neither is part of the plugin.
+.reasonix/
+package-lock.json
+
+# Never commit deployment configuration. The env file holds the gateway key and
+# is 0600 root:root on the host; the live settings.yml carries instance-specific
+# values. Both are read from the deployment, never from this repo.
+super-ai-overview.env
+settings.yml

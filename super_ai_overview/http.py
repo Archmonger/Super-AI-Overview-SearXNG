@@ -1,0 +1,81 @@
+"""The plugin's own HTTP transport.
+
+SearXNG's ``searx.network`` is used only to read the configured TLS
+verification flag; the request itself goes through ``http.client`` so the
+streaming route can read the upstream body incrementally.
+"""
+import http.client
+import json
+import ssl
+from urllib.parse import urlparse
+
+try:
+    from searx.network import get_network
+except ImportError:
+    get_network = None
+
+from . import logger
+from .constants import PLUGIN_NAME, STREAM_TIMEOUT_SEC
+
+def _get_streaming_connection(url: str):
+    parsed = urlparse(url)
+    host = parsed.hostname
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    path = parsed.path + ('?' + parsed.query if parsed.query else '')
+    
+    verify_ssl = True
+    if get_network is not None:
+        try:
+            net = get_network()
+            verify_ssl = getattr(net, 'verify', True)
+        except Exception:
+            pass
+    
+    if parsed.scheme == 'https':
+        ctx = ssl.create_default_context() if verify_ssl else ssl._create_unverified_context()
+        conn = http.client.HTTPSConnection(host, port, timeout=STREAM_TIMEOUT_SEC, context=ctx)
+    else:
+        conn = http.client.HTTPConnection(host, port, timeout=STREAM_TIMEOUT_SEC)
+    
+    return conn, path
+
+def _post_chat_completion(plugin, body, timeout_sec):
+    """One non-streaming chat completion, parsed, or None.
+
+    Goes through the same http.client path the streaming generator uses rather
+    than searx.network: the streaming half already owns that transport choice
+    (SSL verification taken from the network layer, timeouts, proxies) and a
+    second way to reach the same endpoint would mean two sets of behaviour to
+    keep honest.
+    """
+    conn = None
+    try:
+        conn, path = _get_streaming_connection(plugin.endpoint_url)
+        conn.timeout = timeout_sec
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "HTTP-Referer": "https://github.com/searxng/searxng",
+            "X-Title": "SearXNG",
+        }
+        if plugin.provider == 'azure':
+            headers['api-key'] = plugin.api_key
+        else:
+            headers['Authorization'] = f"Bearer {plugin.api_key}"
+        conn.request("POST", path, body=json.dumps(body).encode('utf-8'), headers=headers)
+        res = conn.getresponse()
+        raw = res.read(262144)
+        if res.status != 200:
+            logger.debug(f"{PLUGIN_NAME}: tool probe upstream {res.status}: "
+                         f"{raw[:200].decode('utf-8', errors='replace')}")
+            return None
+        return json.loads(raw.decode('utf-8', errors='replace'))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"{PLUGIN_NAME}: tool probe transport error: {exc}")
+        return None
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
