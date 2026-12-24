@@ -1,6 +1,7 @@
 # Environment reference
 
-Every variable the plugin reads, with defaults taken from `_load_config()`.
+Every user-facing variable the plugin reads, with defaults taken from
+`_load_config()`.
 Values are strings; booleans accept `true`, `1`, `yes`, `on` (case-insensitive).
 Anything unparseable falls back to the documented default with a warning rather
 than failing to start -- an answer box that disappears over a typo is a worse
@@ -8,15 +9,16 @@ outcome than one that runs on defaults.
 
 ## Required
 
-There is no strictly required variable: without `LLM_KEY` the plugin declines to
+There is no strictly required variable, but with neither `LLM_PROVIDER` nor
+`LLM_URL` set the plugin stays inactive, and without `LLM_KEY` it declines to
 answer (except for the local providers, which assume no key). In practice you set
 `LLM_PROVIDER` + `LLM_URL` + `LLM_MODEL` + `LLM_KEY`.
 
 ## Connection
 
 ### `LLM_PROVIDER`
-Default `openai`. Selects a preset URL and model; an unrecognised value logs a
-warning and falls back to `openai`.
+Default empty (unset). Selects a preset URL and model; inferred from `LLM_URL`
+when omitted. An unrecognised value logs a warning and falls back to `openai`.
 
 | Preset | URL | Default model |
 | --- | --- | --- |
@@ -41,20 +43,22 @@ Default: the preset's model.
 
 ### `LLM_KEY`
 Default `""`. Sent as `Authorization: Bearer <key>`, except `azure`, which uses an
-`api-key` header. For `ollama`, `localai` and `lmstudio` an empty key is normal
-and is filled with a placeholder.
+`api-key` header, and `gemini`, which uses a `key=` query parameter. For `ollama`,
+`localai` and `lmstudio` an empty key is normal and is filled with a placeholder.
 
 ## Generation
 
 ### `LLM_MAX_RESPONSE_TOKENS`
-Default `8192`, floored at 1. **This caps one generated response** -- it becomes
-the upstream `max_tokens` field. It is *not* a context window, and the name is
-deliberate: reading it as "context" leads people to set it far too low and
-silently truncate answers.
+Default `8192`, floored at 1. **This caps one generated response** -- on
+OpenAI-compatible endpoints it becomes the upstream `max_tokens` field; Gemini
+sets `maxOutputTokens = min(value * 4, 8192)`. It is *not* a context window, and
+the name is deliberate: reading it as "context" leads people to set it far too
+low and silently truncate answers.
 
-It is the **only** token valve: nothing else adds budget back for reasoning, so
-thinking is billed out of this same number. That is why the default is high -- see
-the interaction note under [`LLM_THINKING_EFFORT`](#llm_thinking_effort).
+On OpenAI-compatible endpoints it is the **only** token valve: nothing else adds
+budget back for reasoning, so thinking is billed out of this same number. That is
+why the default is high -- see the interaction note under
+[`LLM_THINKING_EFFORT`](#llm_thinking_effort).
 
 Non-numeric input logs a warning and uses `8192`.
 
@@ -62,8 +66,8 @@ Non-numeric input logs a warning and uses `8192`.
 Default `1.0`. Unparseable logs a warning and falls back to `1.0`.
 
 ### `LLM_EXTRA_BODY`
-Default `{}`. JSON object merged into every request body. Use it for
-provider-specific knobs the plugin does not model, e.g.
+Default `{}`. JSON object merged into each OpenAI-compatible request body (not
+Gemini). Use it for provider-specific knobs the plugin does not model, e.g.
 
 ```
 LLM_EXTRA_BODY={"top_p":0.95,"repetition_penalty":1.1}
@@ -102,14 +106,16 @@ body-level fixed overlay rather than a child of the pill it belongs to.
 Default `general,science,it,news`. Comma-separated tabs the card renders on.
 
 ### `LLM_MAX_RESULTS_IN_CONTEXT`
-Default `30`, floored at 0. How many search results are put into the prompt, in
-full. Raising it buys coverage and costs prompt tokens; the citation payload grows
-with it too, which is why titles and snippets are capped server-side.
+Default `30`, floored at 0. How many search results are put into the prompt; each
+result contributes its title/domain/date and up to 800 characters of its snippet.
+Raising it buys coverage and costs prompt tokens; the citation payload grows with
+it too, which is why titles and snippets are capped server-side.
 
-There is one tier deliberately: every result the model is given is rendered in
-full. A second tier of titles-only sources raises the number of sources the model
-can see without raising what it can actually cite, and makes "how much context does
-this question get?" a sum of two numbers.
+There is one tier deliberately: every result the model is given is rendered at
+that same 800-character snippet length. A second tier of titles-only sources
+raises the number of sources the model can see without raising what it can
+actually cite, and makes "how much context does this question get?" a sum of two
+numbers.
 
 ## Thinking
 
@@ -122,10 +128,10 @@ Default `low`. One of:
 | `unset` | untouched -- `LLM_EXTRA_BODY` is in charge |
 | `low` / `medium` / `high` | suppression keys removed, `reasoning_effort` set to the level, `enable_thinking=true` |
 
-This is the **only** way to disable thinking. `none` applies the suppression keys;
-`unset` deliberately adds nothing, because a route with no concept of effort should
-be left exactly as the operator configured it. Unrecognised values log a warning
-and fall back to `low`; a value that somehow reaches the request anyway is
+This is the **only** dedicated thinking switch. `none` applies the suppression
+keys; `unset` deliberately adds nothing, because a route with no concept of effort
+should be left exactly as the operator configured it. Unrecognised values log a
+warning and fall back to `low`; a value that somehow reaches the request anyway is
 treated as `unset` rather than forwarded, since a strict router answers an unknown
 effort with a 400.
 
@@ -175,7 +181,8 @@ default.
 
 ### `LLM_SELF_WEB_SEARCH_TOOL`
 Default `true`. When on, the answer request advertises a single `web_search` tool
-and the plugin executes any call the model makes.
+and the plugin executes any call the model makes. This applies to the
+OpenAI-compatible path only; Gemini's streaming path has no tool loop.
 
 The default is on because a search answer that can pull its own sources is the
 point of the plugin, and requiring a variable meant the feature existed only where
@@ -197,21 +204,23 @@ The probe costs one completion, so its verdict is cached per process against
 endpoint, model, provider and a hash of the key. Change any of those four in a
 running container and the next answer re-probes.
 
-The search runs through the same `SearchWithPlugins` path as a normal page view, so
-engines, tabs, rate limits and `LLM_TABS` all still apply -- the tool cannot reach
-an engine the instance itself would not use. Each round is bounded by a wall-clock
-budget; the loop lives inside the response generator, and a stream is served from
-one of a handful of blocking threads, so a model that will not stop searching holds
-a worker for the whole visit.
+The search runs through the same `SearchWithPlugins` path as a normal page view,
+using the visitor's enabled engines and SearXNG's rate limits, with categories
+drawn from `LLM_TABS`, intersected with the instance's available engine
+categories, rather than the current tab -- the tool cannot reach an engine the
+instance itself would not use. Each round is bounded by a wall-clock budget; the
+loop lives inside the response generator, and a stream is served from one of a
+handful of blocking threads, so a model that will not stop searching holds a
+worker for the whole visit.
 
 What the visitor sees is a rung on the answer's single action pill, reading
 **`Researching: <query>`** while the search runs and **`Researched: <query>`** when
-sources land, listing the hosts it added. The search and the model's reasoning share
-one pill rather than each drawing a disclosure of their own; the README's "What the
-action pill shows" covers the title lifecycle and the open/collapse rule. The search
-rung reuses the reasoning card's markup on purpose: that class is already excluded
-from the copy walker and from what is stored in conversation history, so research
-furniture cannot leak into either.
+sources land, with the added hosts listed in its body. The search and the model's
+reasoning share one pill rather than each drawing a disclosure of their own; the
+README's "What the action pill shows" covers the title lifecycle and the
+open/collapse rule. The search rung reuses the reasoning card's markup on purpose:
+that class is already excluded from the copy walker and from what is stored in
+conversation history, so research furniture cannot leak into either.
 
 SearXNG's own limiter and the upstream engines' rate limits apply to these searches
 exactly as they do to page views. A burst of self-searches can therefore get an
@@ -280,7 +289,8 @@ for the whole TTL is the failure mode this gate prevents.
 ## Not exposed as variables
 
 - `TOKEN_EXPIRY_SEC` (3600) -- lifetime of the HMAC token required by
-  `/super-ai-overview/stream` and `/super-ai-overview/auxiliary-search`.
+  `/super-ai-overview/stream`, `/super-ai-overview/cached-answer` and
+  `/super-ai-overview/auxiliary-search`.
 - `STREAM_TIMEOUT_SEC` (60), `STREAM_CHUNK_SIZE` (512).
 - `CITATION_SNIPPET_CHARS` (220) and the 120-character title cap, which bound the
   citation payload on every search page.

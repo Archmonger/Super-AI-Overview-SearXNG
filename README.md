@@ -1,23 +1,25 @@
 # Super AI Overview for SearXNG
 
 A SearXNG plugin package that renders an AI answer card on search results: a
-streamed answer from an OpenAI-compatible endpoint, a self-contained markdown
-renderer, citation pills that collapse `[1][5]` into a leading favicon, the
-source's domain and a `+N` count, a server-side answer cache, one action pill per
-answer that folds the model's reasoning and self-directed searches into a single
-timeline, and an optional tool loop that lets the model search the instance itself
-when the page's results fall short.
+streamed answer from an OpenAI-compatible endpoint or Google Gemini, a
+self-contained markdown renderer, citation pills that collapse `[1][5]` into a
+leading favicon, the source's domain and a `+N` count, a server-side answer cache,
+one action pill per answer that folds the model's reasoning and self-directed
+searches into a single timeline, and an optional tool loop that lets the model
+search the instance itself when the page's results fall short.
 
 The plugin is a Python package with no dependencies beyond SearXNG itself. Drop
-the directory in, point two environment variables at your gateway, and it
-registers its own routes. `super_ai_overview/` is the source of truth; there is no
-build step.
+the directory in, register the package in SearXNG's `settings.yml`, point the
+environment variables at your gateway, and it registers its own routes.
+`super_ai_overview/` is the source of truth; there is no build step.
 
 ```
 plugins/super_ai_overview/  ->  /usr/local/searxng/searx/plugins/super_ai_overview/   (ro)
 ```
 
 ## Quick start
+
+Mount the package and register it in your SearXNG `settings.yml`:
 
 ```yaml
 # docker-compose.yml
@@ -29,6 +31,17 @@ services:
       - ./super-ai-overview.env        # 0600; holds the gateway key
 ```
 
+```yaml
+# settings.yml: add this to your existing SearXNG settings
+plugins:
+  searx.plugins.super_ai_overview.SXNGPlugin:
+    active: true
+```
+
+If your configuration uses `use_default_settings: true`, a top-level `plugins:`
+key still replaces SearXNG's default plugin map; keep any built-in plugins you
+rely on in that map.
+
 ```bash
 # super-ai-overview.env
 LLM_PROVIDER=openai
@@ -39,18 +52,19 @@ LLM_MAX_RESPONSE_TOKENS=8192
 ```
 
 Recreate the container (`docker compose up -d --force-recreate searxng`). The
-plugin registers `after_request` and three routes at import time, so a restart is
-not optional.
+plugin registers its `after_request` hook and three routes during SearXNG's
+startup initialization, so a restart is not optional.
 
 Confirm it is actually loaded rather than trusting the volume mount -- the
 plugin's own row appearing on `/preferences` is the only reliable signal:
 
 ```bash
-curl -s localhost:8080/preferences | grep -c plugin_super_ai_overview   # -> 1
+curl -s localhost:8080/preferences | grep -c plugin_labelledbysuper_ai_overview   # -> 1
 ```
 
-`settings.yml` may well use `use_default_settings: true` and never mention the
-plugin; the row's presence is the proof.
+`use_default_settings: true` does not exempt a custom plugin from the `plugins:`
+list above; without that entry the plugin is never imported and the row never
+appears.
 
 ## How it works
 
@@ -60,8 +74,9 @@ list and the per-source citation metadata from that same slice, so `sources[i]`
 describes `urls[i]` by construction rather than by two code paths agreeing to
 keep them in step.
 
-The answer streams as plain text over `POST /super-ai-overview/stream`. The browser renders it
-incrementally: `renderMarkdown` is a small block+inline parser, and the streaming
+The answer streams as plain-text chunks over `POST /super-ai-overview/stream`,
+served with `text/event-stream` headers and no SSE `data:` framing. The browser
+renders it incrementally: `renderMarkdown` is a small block+inline parser, and the streaming
 path commits one line at a time while holding open constructs (a fence, a table
 header) until they settle.
 
@@ -84,24 +99,26 @@ size at all.
 A source with no favicon -- resolver unset, unknown host, or a failed request --
 gets a plain disc in exactly the same place, painted with the ink the old numeric
 dot used, so a missing icon looks intentional rather than broken. The unresolved
-badge (`(unknown)`, nothing to cite) mutes that disc further and fires no request:
+badge (`unknown`, nothing to cite) mutes that disc further and fires no request:
 it has no host to look up, and an `<img>` there would be one signed-proxy lookup
 per marker on a page whose engines returned nothing.
 
 ### When the results are not enough
 
-With `LLM_SELF_WEB_SEARCH_TOOL=true`, the answer request advertises one
-`web_search` tool. If the model calls it, the plugin runs the search through
-SearXNG's own `SearchWithPlugins` path -- the same engines, tabs and rate limits a
-normal page view honours -- appends the results as tool replies, and asks again.
+On the OpenAI-compatible path, with `LLM_SELF_WEB_SEARCH_TOOL=true`, the answer
+request advertises one `web_search` tool. If the model calls it, the plugin runs
+the search through SearXNG's own `SearchWithPlugins` path using the visitor's
+enabled engines, SearXNG's rate limits, and categories drawn from `LLM_TABS`,
+intersected with the instance's available engine categories, rather than the
+current tab. It appends the results as tool replies and asks again.
 Citation numbering continues across rounds, so a fetched source becomes `[12]`
 rather than a second `[3]`, and URLs the page already cites are excluded from the
-results.
+results. Gemini's streaming path does not use this tool loop.
 
 While it works, the card shows a rung reading `Researching: <query>`, which
-becomes `Researched: <query>` with the added hosts once sources arrive. The span
-opens *before* the search, not after: a spinner that does not say what it is
-looking for is indistinguishable from a hang.
+becomes `Researched: <query>` once sources arrive and lists the added hosts in its
+body. The span opens *before* the search, not after: a spinner that does not say
+what it is looking for is indistinguishable from a hang.
 
 ### What the action pill shows
 
@@ -118,7 +135,7 @@ and numeric after that, which keeps the title prose rather than a counter.
 The rail is open while an action runs -- the point is to watch it work -- and closes
 when the answer's first line appears. Expanding it shows one node per action, its
 own label and duration, and its body: the chain of thought for a reasoning rung, the
-adopted hosts for a search. An action a stream abandoned mid-flight closes as
+adopted hosts for a search. A search a stream abandoned mid-flight closes as
 `Search interrupted` rather than inheriting `Thoughts`, which would report a
 reasoning block that never ran and hide a search that never returned.
 
@@ -163,38 +180,40 @@ for the full reference with defaults and interactions.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `LLM_PROVIDER` | `openai` | Selects a URL/model preset: `openai`, `openrouter`, `ollama`, `localai`, `lmstudio`, `gemini`, `azure`, `huggingface` |
-| `LLM_URL` | preset | Full chat-completions URL |
+| `LLM_PROVIDER` | `(unset)` | Selects a URL/model preset: `openai`, `openrouter`, `ollama`, `localai`, `lmstudio`, `gemini`, `azure`, `huggingface`; inferred from `LLM_URL` when omitted. Unset with no URL leaves the plugin inactive. |
+| `LLM_URL` | preset | Full endpoint URL (overrides the provider's preset; `azure` has none) |
 | `LLM_MODEL` | preset | Model name |
-| `LLM_KEY` | `""` | Gateway key (sent as `Authorization: Bearer`; `api-key` header for Azure) |
-| `LLM_MAX_RESPONSE_TOKENS` | `8192` | Cap on **one generated response** (upstream `max_tokens`). Not a context window, and the only token valve there is |
+| `LLM_KEY` | `""` | Gateway key (sent as `Authorization: Bearer`; `api-key` header for Azure; `key=` query parameter for Gemini) |
+| `LLM_MAX_RESPONSE_TOKENS` | `8192` | Cap on **one generated response**: `max_tokens` on OpenAI-compatible endpoints; Gemini uses `maxOutputTokens = min(4 × value, 8192)`. Not a context window |
 | `LLM_TEMPERATURE` | `1.0` | Sampling temperature |
-| `LLM_EXTRA_BODY` | `{}` | JSON merged into every request body |
+| `LLM_EXTRA_BODY` | `{}` | JSON merged into each OpenAI-compatible request body (not Gemini) |
 | `LLM_QUESTION_MARK_REQUIRED` | `false` | Only answer questions |
 | `LLM_HIDE_NATIVE_ANSWERS` | `true` | Hide SearXNG's own answer box |
 | `LLM_COLLAPSED` | `true` | Start the card collapsed |
 | `LLM_TABS` | `general,science,it,news` | Tabs the card appears on |
-| `LLM_MAX_RESULTS_IN_CONTEXT` | `30` | Search results put into the prompt, in full |
+| `LLM_MAX_RESULTS_IN_CONTEXT` | `30` | Search results put into the prompt (each snippet capped at 800 characters) |
 | `LLM_THINKING_EFFORT` | `low` | How much the model may reason: `unset`, `none`, `low`, `medium`, `high` |
 | `LLM_CACHE_ENABLED` | `true` | Server-side answer cache |
 | `LLM_CACHE_TTL_DAYS` | `3` | Entry lifetime |
 | `LLM_CACHE_MAX` | `5000` | Row cap, so an unattended instance cannot grow the file forever |
 | `LLM_CACHE_DIR` | data path | Override the cache directory |
-| `LLM_SELF_WEB_SEARCH_TOOL` | `true` | Let the model search this instance via native tool calling |
+| `LLM_SELF_WEB_SEARCH_TOOL` | `true` | Let the model search this instance via native tool calling (OpenAI-compatible path only) |
 | `LLM_MAX_CONSECUTIVE_TOOL_CALLS` | `5` | Searches one answer may execute (clamped 1-6) |
 
 Three interactions worth knowing before you tune anything:
 
-- **Reasoning is billed out of `LLM_MAX_RESPONSE_TOKENS`, which is why that
-  default is generous.** It is the only token budget there is, so thinking competes
-  with the answer for the same pool. Measured against a live router, enabling it
+- **On the OpenAI-compatible path, reasoning is billed out of
+  `LLM_MAX_RESPONSE_TOKENS`, which is why that default is generous.** It is the
+  only token budget there is, so thinking competes with the answer for the same
+  pool. Measured against a live router, enabling it
   dropped answer length from ~3.5k characters to as low as 0.4k, and a truncated
   answer ends `finish_reason=length` -- which the cache then refuses to store, so
   you pay for the truncation on every reload.
-- **`LLM_THINKING_EFFORT` is the only thinking valve.** `none` sends
+- **`LLM_THINKING_EFFORT` is the only dedicated thinking switch.** `none` sends
   `reasoning_effort=none` plus `chat_template_kwargs.enable_thinking=false`;
-  `low`/`medium`/`high` strip those keys and forward the level under both spellings
-  routers use; `unset` touches nothing, leaving `LLM_EXTRA_BODY` in charge. Visitors
+  `low`/`medium`/`high` strip those keys, set `reasoning_effort` to the level, and
+  set `chat_template_kwargs.enable_thinking=true`; `unset` touches nothing, leaving
+  `LLM_EXTRA_BODY` in charge. Visitors
   can override it per browser from the preferences page: a fresh browser shows
   **Server default** and inherits this value, while an explicit level changes only
   what the upstream is asked for. Reasoning spans are stripped before anything is
@@ -223,13 +242,14 @@ npm run test:py                 # host unit tests
   with a valid token poison what `[3]` links to for every later reader. The
   consequence is that a replayed answer can cite indices the page no longer has,
   and those render as placeholder pills rather than links.
-- `/super-ai-overview/stream` and `/super-ai-overview/auxiliary-search` require an HMAC token minted from
-  `server.secret_key`. Leave `server.secret_key` at the default
+- The `/super-ai-overview/stream`, `/super-ai-overview/cached-answer`, and
+  `/super-ai-overview/auxiliary-search` endpoints require an HMAC token minted
+  from `server.secret_key`. Leave `server.secret_key` at the default
   `ultrasecretkey` and the plugin logs a warning -- tokens are then forgeable.
-- Engine availability is a real dependency. Rate-limited engines return pages with
-  no organic results, so the model has nothing to cite. Those markers are no
+- Engine availability is a real dependency. When rate limits leave a page with no
+  organic results, the model has nothing to cite. Those markers are no
   longer printed as raw `[1][2]` text: each becomes a muted placeholder pill
-  reading `(unknown)` whose hover menu says the search returned no source, and
+  reading `unknown` whose hover menu says the search returned no source, and
   names the engine failure when SearXNG recorded one (`wikipedia: HTTP 429`). The
   claim keeps its affordance; the markup noise is gone.
 - Two citation shapes stay unmerged on purpose, because merging them would delete
