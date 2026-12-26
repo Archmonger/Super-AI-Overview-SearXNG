@@ -7,9 +7,10 @@ node_modules/
 __pycache__/
 *.pyc
 
-# Local scratch: screenshots and one-off probes.
+# Local scratch and one-off probes. README screenshots under docs/ stay tracked.
 /tools/scratch/
 *.png
+!/docs/*.png
 
 # Written into the working tree by the tooling that drives this repo, and by
 # npm against a shared install. Neither is part of the plugin.
