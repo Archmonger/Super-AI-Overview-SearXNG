@@ -1,10 +1,3 @@
-"""The per-answer frontend script template.
-
-``__TOKEN__`` placeholders are substituted by ``post_search`` with JSON-encoded
-values; the template is never served with the placeholders intact.
-"""
-
-FRONTEND_JS_TEMPLATE = r"""
 (async () => {
     const is_interactive = __IS_INTERACTIVE__;
     const q_init = __JS_Q__;
@@ -109,7 +102,7 @@ FRONTEND_JS_TEMPLATE = r"""
     const revealInteractiveRow = () => {
         if (footer) footer.style.display = 'flex';
     };
-    
+
     __CITATION_HELPER_JS__
     /* Badge hover menus are delegated from the answer container rather than
        bound per badge: the streaming reconcile destroys and recreates inline
@@ -142,7 +135,7 @@ FRONTEND_JS_TEMPLATE = r"""
             console.warn('[Super AI Overview] Stream already in progress, ignoring duplicate call');
             return;
         }
-        
+
         isStreaming = true;
         if (data && data.classList) data.classList.add('sxng-busy');
         try {
@@ -153,7 +146,7 @@ FRONTEND_JS_TEMPLATE = r"""
             const controller = new AbortController();
             let timeoutId = setTimeout(() => controller.abort(), 60000);
             const finalQ = __STREAM_Q__;
-            
+
             const bodyObj = { q: finalQ, lang: lang_init, context: ctx, tk: tk_init__STREAM_BODY__,
                                 urls: (urls || []).filter(function (x) { return typeof x === 'string' && x; }).slice(0, 200) };
             const res = await fetch(script_root + '/super-ai-overview/stream', {
@@ -1186,7 +1179,7 @@ FRONTEND_JS_TEMPLATE = r"""
                 while (true) {
                     const openIdx = streamBuffer.indexOf('<think>');
                     const closeIdx = streamBuffer.indexOf('</think>');
-                    
+
                     if (openIdx === -1 && closeIdx === -1) break;
 
                     /* Mirror of the research scanner's defer, and it is not dead: this
@@ -1290,10 +1283,10 @@ FRONTEND_JS_TEMPLATE = r"""
             const processQueue = () => {
                 renderQueued = false;
                 if (!chunkQueue) return;
-                
+
                 streamBuffer += chunkQueue;
                 chunkQueue = '';
-                
+
                 drainStream();
 
                 /* Hold back only the flush, never the machines. This used to be an
@@ -1344,14 +1337,14 @@ FRONTEND_JS_TEMPLATE = r"""
 
                 const chunk = decoder.decode(value, {stream: true});
                 if (!chunk) continue;
-                
+
                 chunkQueue += chunk;
                 if (!renderQueued) {
                     renderQueued = true;
                     raf(processQueue);
                 }
             }
-            
+
             if (streamBuffer.length > 0) {
                 /* End of stream. Nothing can arrive to complete a held delimiter now,
                    so a trailing partial comes off rather than being printed, and what
@@ -1394,7 +1387,7 @@ FRONTEND_JS_TEMPLATE = r"""
                     streamBuffer = '';
                 }
             }
-            
+
             flushBuffer(true);
 
             /* Close a reasoning disclosure: drop the live state and stamp the elapsed
@@ -1433,7 +1426,7 @@ FRONTEND_JS_TEMPLATE = r"""
             if (!started && !collectedResponse.trim()) {
                 const cursor = data.querySelector('.sxng-cursor');
                 if (cursor) cursor.remove();
-                
+
                 const errSpan = document.createElement('span');
                 if (thoughtDiv && thoughtDiv.textContent.trim().length > 0) {
                     errSpan.style.color = '#ebcb8b';
@@ -1464,13 +1457,13 @@ FRONTEND_JS_TEMPLATE = r"""
             console.error('[Super AI Overview] Fatal stream exception:', e);
             const errSpan = document.createElement('span');
             errSpan.style.cssText = 'color: #bf616a; font-weight: bold; display: block; margin-top: 0.5rem;';
-            
+
             if (e.name === 'AbortError') {
                 errSpan.textContent = "⚠️ Connection to AI provider timed out.";
             } else {
                 errSpan.textContent = "⚠️ AI Widget encountered a fatal error. Check browser console.";
             }
-            
+
             if (data) {
                 const cursor = data.querySelector('.sxng-cursor');
                 if (cursor) cursor.remove();
@@ -1506,4 +1499,3 @@ FRONTEND_JS_TEMPLATE = r"""
         startStream();
     }
 })();
-"""

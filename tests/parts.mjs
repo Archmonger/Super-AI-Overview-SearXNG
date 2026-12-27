@@ -3,9 +3,9 @@ import path from 'path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
-/* The package is the source of truth. Every module is read in a fixed order and
-   joined into one text, so the extraction helpers below keep working on a single
-   string while the code itself lives in the modules a reader can find. */
+/* The package is the source of truth. Python modules and their standalone assets
+   are read in a fixed order and joined into one text, so source assertions see
+   exactly what ships while the code itself lives in readable files. */
 /* SXA_PKG accepts either spelling without complaint: a checkout root
    containing super_ai_overview/ -- the value CONTRIBUTING.md documents -- or
    the package directory itself. Normalizing here keeps both working; treating
@@ -18,33 +18,34 @@ function resolvePkgDir(raw) {
     return fs.existsSync(path.join(nested, '__init__.py')) ? nested : base;
 }
 const PKG_DIR = resolvePkgDir(process.env.SXA_PKG);
+const readPackageFile = (file) => fs.readFileSync(path.join(PKG_DIR, file), 'utf8');
 const FILES = [
     '__init__.py', 'constants.py', 'http.py', 'research.py', 'cache.py',
     'reasoning.py', 'config.py', 'preferences.py', 'routes.py', 'search.py',
-    'plugin.py', 'assets/__init__.py', 'assets/css.py', 'assets/html.py',
-    'assets/citation_helper.py', 'assets/interactive_js.py', 'assets/frontend_js.py',
+    'plugin.py', 'schema.sql', 'assets/__init__.py', 'assets/card.css',
+    'assets/card.html', 'assets/interactive.css', 'assets/interactive.html',
+    'assets/citation_helper.js', 'assets/interactive.js', 'assets/frontend.js',
+    'assets/hide_native.js', 'assets/stream_body.js',
 ];
-export const SRC = FILES.map((f) => fs.readFileSync(path.join(PKG_DIR, f), 'utf8')).join('\n');
+export const SRC = FILES.map(readPackageFile).join('\n');
 const src = SRC;
-export function pyStr(marker, closer = "\n'''") {
-    const a = src.indexOf(marker); if (a < 0) throw new Error('missing ' + marker);
-    const s = a + marker.length; const end = src.indexOf(closer, s);
-    if (end < 0) throw new Error('unterminated ' + marker); return src.slice(s, end);
-}
-export const HELPER = pyStr("CITATION_HELPER_JS = r'''");
-export const ICSS = pyStr("INTERACTIVE_CSS = '''");
-export const IHTML = pyStr("INTERACTIVE_HTML = '''");
-export const IJS = pyStr("INTERACTIVE_JS = r'''");
-export const TPL = pyStr('FRONTEND_JS_TEMPLATE = r"""', '\n"""');
+const readAsset = (name) => fs.readFileSync(path.join(PKG_DIR, 'assets', name), 'utf8');
+const CARD_CSS = readAsset('card.css');
+const CARD_HTML = readAsset('card.html');
+export const HELPER = readAsset('citation_helper.js');
+export const ICSS = readAsset('interactive.css');
+export const IHTML = readAsset('interactive.html');
+export const IJS = readAsset('interactive.js');
+export const TPL = readAsset('frontend.js');
 
 /* The research span delimiters, recovered from the plugin's own constants rather
    than retyped here. These are built in Python by concatenation precisely so the
    literal never appears as one token, and a suite that spelled them out would
    both duplicate the definition and drift the moment the server changes them. */
 const tok = (name) => {
-    const m = new RegExp(name + String.raw`\s*=\s*'\[\[' \+ '([^']+)' \+ '\]\]'`).exec(src);
+    const m = new RegExp(name + String.raw`\s*=\s*(['"])\[\[\1 \+ (['"])([^'"]+)\2 \+ \1\]\]\1`).exec(src);
     if (!m) throw new Error('missing ' + name);
-    return '[[' + m[1] + ']]';
+    return '[[' + m[3] + ']]';
 };
 export const RESEARCH_OPEN = tok('RESEARCH_OPEN_TOKEN');
 export const RESEARCH_CLOSE = tok('RESEARCH_CLOSE_TOKEN');
@@ -93,7 +94,7 @@ export function cardHtml({ collapsed = true, context = '', q = 'capital cities',
     const b64Value = (b64 === null || b64 === undefined)
         ? Buffer.from(context, 'utf8').toString('base64')
         : b64;
-    const raw = pyStr("html_payload = f'''", "\n            '''");
+    const raw = CARD_HTML;
     /* The hook the server injects at end-of-stream, read out of the source rather
        than restated here. It used to set footer.style.display directly and now
        calls the helper that does it, so the harness cannot drift from production
@@ -101,28 +102,13 @@ export function cardHtml({ collapsed = true, context = '', q = 'capital cities',
        the shipped code no longer runs and would pass either way. */
     const COMPLETE = (/interactive_js_complete = "([^"]*)"/.exec(src) || [])[1];
     if (!COMPLETE) throw new Error('missing interactive_js_complete in the source');
-    /* Template assembly: ONE literal pass, in production's relative order.
+    /* Template assembly: ONE literal pass, matching production's _fill_template().
 
-       Production (search.py post_search) fills the template with chained
-       literal Python str.replace() calls, structural tokens first and the
-       request-derived values last (__JS_Q__ dead last). Chained JS
-       .replace() breaks that fidelity twice over:
-
-         1. A JS replacement STRING interprets $&, $` $' and $$ as patterns.
-            Production's str.replace is literal, so values like "a$$b" or
-            "x $` y" -- which production serves verbatim -- arrive here
-            corrupted (one $ eaten) or crash the parse guard below.
-         2. Every chained .replace() rescans the WHOLE assembled string, so
-            a token name embedded in an earlier-injected value (__TK__ inside
-            q, say) is rewritten by a later substitution. Production injects
-            those values last for exactly this reason.
-
-       So: collect every token and its value, then substitute in a single
-       regex pass whose callback returns each value literally. A callback
-       replacement has no $-pattern semantics, and one pass never rescans
-       already-injected data, so token names inside values survive verbatim.
-       Each token occurs exactly once in the template, so the pass also
-       matches production's replace-every-occurrence behavior. */
+       Production (search.py post_search) collects a token map and substitutes
+       it in a single regex pass, so it never rescans values it has already
+       injected. The callback below keeps the same fidelity: unlike a
+       replacement STRING, it interprets no $&, $`, $' or $$ patterns, and a
+       regex pass never rewrites text introduced by an earlier match. */
     const INJECT = [
         ['__IS_INTERACTIVE__', 'true'],
         ['__TK__', safeJson(tk)],
@@ -156,9 +142,16 @@ export function cardHtml({ collapsed = true, context = '', q = 'capital cities',
     const tokenRe = new RegExp(
         INJECT.map(([t]) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
     const JS = TPL.replace(tokenRe, (m) => values.get(m));
-    const js = raw.replace(/\{\{/g, '\u0001').replace(/\}\}/g, '\u0002').split('{interactive_css}').join(ICSS)
-        .split('{interactive_html}').join(IHTML).split('{collapsed_class}').join(collapsed ? 'sxng-collapsed' : '')
-        .split('{js_code}').join(JS).replace(/\u0001/g, '{').replace(/\u0002/g, '}');
+    const cardValues = new Map([
+        ['__CARD_CSS__', CARD_CSS],
+        ['__INTERACTIVE_CSS__', ICSS],
+        ['__INTERACTIVE_HTML__', IHTML],
+        ['__COLLAPSED_CLASS__', collapsed ? 'sxng-collapsed' : ''],
+        ['__JS_CODE__', JS],
+    ]);
+    const cardTokenRe = new RegExp(
+        Array.from(cardValues.keys()).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+    const js = raw.replace(cardTokenRe, (m) => cardValues.get(m));
     /* Compile before anyone can assert against it. A placeholder injected into
        the widget's script in the wrong shape -- a quoted token inside quotes, say
        -- is a SyntaxError that kills the whole script tag, so every element a

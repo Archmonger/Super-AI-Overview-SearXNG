@@ -1,14 +1,17 @@
 """The plugin's HTTP routes, registered from ``init``."""
+
 import codecs
 import hashlib
 import hmac
 import json
 import re
 import time
+import typing
 
 from flask import Response, abort, jsonify, request
 
 from . import logger
+from .cache import AnswerCache
 from .constants import (
     PLUGIN_NAME,
     STREAM_CHUNK_SIZE,
@@ -16,6 +19,14 @@ from .constants import (
     TOKEN_EXPIRY_SEC,
 )
 from .http import _get_streaming_connection
+from .reasoning import (
+    REASONING_CLOSE_TOKEN,
+    REASONING_OPEN_TOKEN,
+    THINKING_COOKIE,
+    reasoning_request_body,
+    resolve_thinking_effort,
+    strip_reasoning_spans,
+)
 from .research import (
     FINAL_NUDGE,
     RESEARCH_CLOSE_TOKEN,
@@ -32,27 +43,38 @@ from .research import (
     defang_research_tokens,
     strip_research_spans,
 )
-from .reasoning import (
-    REASONING_CLOSE_TOKEN,
-    REASONING_OPEN_TOKEN,
-    THINKING_COOKIE,
-    reasoning_request_body,
-    resolve_thinking_effort,
-    strip_reasoning_spans,
-)
+
 
 class RoutesMixin:
     """Registers the answer, stream, cache and auxiliary-search routes."""
 
+    provider: str
+    endpoint_url: str
+    secret: str
+    api_key: str
+    cache: AnswerCache
+    model: str
+    max_tokens: int
+    temperature: float
+    extra_body: dict[str, typing.Any]
+    self_web_search: bool
+    max_search_calls: int
+    thinking_effort: str
+    is_gemini: bool
+    _inject_thinking_preference: typing.Callable[..., typing.Any]
+    _parse_aux_results: typing.Callable[..., typing.Any]
+    _assemble_context: typing.Callable[..., typing.Any]
+    _citation_sources: typing.Callable[..., typing.Any]
+
     def init(self, app):
         if not self.provider:
-            return
+            return None
 
         # SearXNG has no plugin API for custom preference controls, so the
         # thinking toggle is injected into the rendered /preferences page.
         app.after_request(self._inject_thinking_preference)
 
-        @app.route('/super-ai-overview/cached-answer', methods=['GET'])
+        @app.route("/super-ai-overview/cached-answer", methods=["GET"])
         def super_ai_overview_cached_answer():
             """Hand back a previously generated answer, or 404.
 
@@ -66,49 +88,52 @@ class RoutesMixin:
             the response is held to what that implies: answer text only, never
             per-user data, because a valid token is shared by every visitor.
             """
-            token = request.args.get('tk', '')
+            token = request.args.get("tk", "")
             try:
-                ts, sig = token.rsplit('.', 1)
-                expected = hmac.new(self.secret.encode('utf-8'), ts.encode('utf-8'), hashlib.sha256).hexdigest()
+                ts, sig = token.rsplit(".", 1)
+                expected = hmac.new(self.secret.encode("utf-8"), ts.encode("utf-8"), hashlib.sha256).hexdigest()
                 if not hmac.compare_digest(sig, expected) or (time.time() - float(ts)) > TOKEN_EXPIRY_SEC:
                     abort(403)
             except (ValueError, KeyError, AttributeError):
                 abort(403)
 
-            q = (request.args.get('q') or '').strip()
-            lang = request.args.get('lang', 'all')
+            q = (request.args.get("q") or "").strip()
+            lang = request.args.get("lang", "all")
             if not q:
                 abort(404)
 
             entry = self.cache.get(q, lang)
             if not entry:
                 abort(404)
+            entry = typing.cast(dict[str, typing.Any], entry)
 
-            resp = jsonify({
-                'answer': entry['answer'],
-                'created_at': entry['created_at'],
-                'age_sec': round(entry['age_sec'], 1),
-            })
+            resp = jsonify(
+                {
+                    "answer": entry["answer"],
+                    "created_at": entry["created_at"],
+                    "age_sec": round(entry["age_sec"], 1),
+                }
+            )
             # Private and non-storable: the answer is per-instance, not per
             # user, so a shared server cache is fine, but a browser cache must
             # not become the thing that decides whether regeneration is
             # reachable.
-            resp.headers['Cache-Control'] = 'private, no-store'
-            resp.headers['X-Super-AI-Overview-Cache'] = 'hit'
+            resp.headers["Cache-Control"] = "private, no-store"
+            resp.headers["X-Super-AI-Overview-Cache"] = "hit"
             return resp
 
-        @app.route('/super-ai-overview/auxiliary-search', methods=['POST'])
+        @app.route("/super-ai-overview/auxiliary-search", methods=["POST"])
         def super_ai_overview_auxiliary_search():
             if not self.api_key:
                 abort(403)
-            
+
             data = request.json or {}
-            token = data.get('tk', '')
-            
+            token = data.get("tk", "")
+
             # Token access control
             try:
-                ts, sig = token.rsplit('.', 1)
-                expected = hmac.new(self.secret.encode('utf-8'), ts.encode('utf-8'), hashlib.sha256).hexdigest()
+                ts, sig = token.rsplit(".", 1)
+                expected = hmac.new(self.secret.encode("utf-8"), ts.encode("utf-8"), hashlib.sha256).hexdigest()
                 if not hmac.compare_digest(sig, expected) or (time.time() - float(ts)) > TOKEN_EXPIRY_SEC:
                     abort(403)
             except (ValueError, KeyError, AttributeError):
@@ -120,30 +145,32 @@ class RoutesMixin:
                 # so this only fires for malformed clients: validate first and
                 # reject as a client error in the route's own envelope shape,
                 # inside the try/log boundary like every other failure mode.
-                raw_query = data.get('query', '')
+                raw_query = data.get("query", "")
                 if not isinstance(raw_query, str):
-                    logger.error(f"{PLUGIN_NAME}: Aux search failed: query must be a string, got {type(raw_query).__name__}")
-                    return jsonify({'results': [], 'error': 'Search failed'}), 400
+                    logger.error(
+                        f"{PLUGIN_NAME}: Aux search failed: query must be a string, got {type(raw_query).__name__}"
+                    )
+                    return jsonify({"results": [], "error": "Search failed"}), 400
                 query = raw_query.strip()
-                lang = data.get('lang', 'all')
-                categories = data.get('categories', 'general')
-                offset = data.get('offset', 0)
+                lang = data.get("lang", "all")
+                categories = data.get("categories", "general")
+                offset = data.get("offset", 0)
                 if not query:
-                    return jsonify({'results': []})
+                    return jsonify({"results": []})
 
+                from searx.query import RawTextQuery
                 from searx.search import SearchWithPlugins
                 from searx.search.models import SearchQuery
-                from searx.query import RawTextQuery
                 from searx.webadapter import get_engineref_from_category_list
-                
-                preferences = getattr(request, 'preferences', None)
+
+                preferences = getattr(request, "preferences", None)
                 disabled_engines = preferences.engines.get_disabled() if preferences else []
                 rtq = RawTextQuery(query, disabled_engines)
                 if isinstance(categories, str):
-                    category_list = [c.strip() for c in categories.split(',') if c.strip()]
+                    category_list = [c.strip() for c in categories.split(",") if c.strip()]
                 else:
-                    category_list = categories or ['general']
-                
+                    category_list = categories or ["general"]
+
                 enginerefs = get_engineref_from_category_list(category_list, disabled_engines)
                 sq = SearchQuery(
                     query=rtq.getQuery(),
@@ -153,42 +180,44 @@ class RoutesMixin:
                 )
                 search_obj = SearchWithPlugins(sq, request, user_plugins=[])
                 result_container = search_obj.search()
-                
+
                 raw_results = result_container.get_ordered_results()
-                raw_infoboxes = getattr(result_container, 'infoboxes', [])
-                raw_answers = getattr(result_container, 'answers', [])
-                
+                raw_infoboxes = getattr(result_container, "infoboxes", [])
+                raw_answers = getattr(result_container, "answers", [])
+
                 results, infoboxes, answers = self._parse_aux_results(raw_results, raw_infoboxes, raw_answers)
-                
+
                 context_str, new_urls = self._assemble_context(results, infoboxes, answers, offset)
 
-                return jsonify({
-                    'context': context_str,
-                    'new_urls': new_urls,
-                    # Same builder as the first page, so a follow-up's citations
-                    # carry snippets too.
-                    'new_sources': self._citation_sources(results[:len(new_urls)]),
-                    'results': results, 
-                    'infoboxes': infoboxes,
-                    'answers': answers,
-                    'query': query
-                })
+                return jsonify(
+                    {
+                        "context": context_str,
+                        "new_urls": new_urls,
+                        # Same builder as the first page, so a follow-up's citations
+                        # carry snippets too.
+                        "new_sources": self._citation_sources(results[: len(new_urls)]),
+                        "results": results,
+                        "infoboxes": infoboxes,
+                        "answers": answers,
+                        "query": query,
+                    }
+                )
 
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - auxiliary search reports its own boundary
                 logger.error(f"{PLUGIN_NAME}: Aux search failed: {e}")
-                return jsonify({'results': [], 'error': 'Search failed'}), 500
+                return jsonify({"results": [], "error": "Search failed"}), 500
 
-        @app.route('/super-ai-overview/stream', methods=['POST'])
+        @app.route("/super-ai-overview/stream", methods=["POST"])
         def handle_super_ai_overview_stream():
             data = request.json or {}
-            
-            token = data.get('tk', '')
-            q = data.get('q', '')
-            lang = data.get('lang', 'all')
-            
+
+            token = data.get("tk", "")
+            q = data.get("q", "")
+            lang = data.get("lang", "all")
+
             try:
-                ts, sig = token.rsplit('.', 1)
-                expected = hmac.new(self.secret.encode('utf-8'), ts.encode('utf-8'), hashlib.sha256).hexdigest()
+                ts, sig = token.rsplit(".", 1)
+                expected = hmac.new(self.secret.encode("utf-8"), ts.encode("utf-8"), hashlib.sha256).hexdigest()
                 if not hmac.compare_digest(sig, expected) or (time.time() - float(ts)) > TOKEN_EXPIRY_SEC:
                     abort(403)
             except (ValueError, KeyError, AttributeError):
@@ -206,9 +235,9 @@ class RoutesMixin:
             captured_app = app
             try:
                 captured_request = request._get_current_object()
-            except Exception:
+            except Exception:  # noqa: BLE001 - fall back when no request context exists
                 captured_request = None
-            searched_urls = data.get('urls')
+            searched_urls = data.get("urls")
             if not isinstance(searched_urls, list):
                 searched_urls = []
 
@@ -220,14 +249,13 @@ class RoutesMixin:
             # (a null q is rejected), so this only fires for malformed clients:
             # reject as a client error in the same plain-400 shape as the
             # missing-key response below.
-            context_text = data.get('context')
-            prev_answer = data.get('prev_answer')
+            context_text = data.get("context")
+            prev_answer = data.get("prev_answer")
             if context_text is None:
-                context_text = ''
+                context_text = ""
             if prev_answer is None:
-                prev_answer = ''
-            for _field, _value in (('q', q), ('context', context_text),
-                                   ('prev_answer', prev_answer)):
+                prev_answer = ""
+            for _field, _value in (("q", q), ("context", context_text), ("prev_answer", prev_answer)):
                 if not isinstance(_value, str):
                     logger.warning(f"{PLUGIN_NAME}: stream rejected non-string field: {_field}")
                     return Response(f"Invalid request: {_field} must be a string", status=400)
@@ -238,7 +266,7 @@ class RoutesMixin:
             # quietly as one that finished, and storing the cut version would
             # replay it for days.  A dict is mutated rather than rebound so the
             # generators keep their closure on it.
-            stream_status = {'finish_reason': None}
+            stream_status: dict[str, str | None] = {"finish_reason": None}
 
             # Per-visitor thinking preference, resolved once, and it decides one
             # thing only: what to ask the upstream for. It deliberately does NOT
@@ -249,14 +277,13 @@ class RoutesMixin:
             #
             # Plain local: nothing rebinds it, so closure reads are safe (unlike
             # stream_status, which the generators must mutate).
-            thinking_effort = resolve_thinking_effort(
-                request.cookies.get(THINKING_COOKIE), self.thinking_effort)
+            thinking_effort = resolve_thinking_effort(request.cookies.get(THINKING_COOKIE), self.thinking_effort)
 
             if not self.api_key:
                 return Response("Missing API key or query", status=400)
-            
+
             today = time.strftime("%Y-%m-%d")
-            lang_instruction = f" Respond in {lang}." if lang not in ('all', 'auto') else ""
+            lang_instruction = f" Respond in {lang}." if lang not in ("all", "auto") else ""
 
             # The date and the language are appended per request; they are the
             # only parts that vary, and the prompt above is a constant so it can
@@ -264,7 +291,7 @@ class RoutesMixin:
             SYSTEM = f"{SYSTEM_PROMPT} Today is {today}.{lang_instruction}"
             max_source_idx = 0
             if context_text:
-                indices = re.findall(r'\[(\d+)\]', context_text)
+                indices = re.findall(r"\[(\d+)\]", context_text)
                 if indices:
                     max_source_idx = max(map(int, indices))
 
@@ -285,7 +312,7 @@ class RoutesMixin:
                 # local patch (2026-09-29): the upstream "Target response length: ~N words"
                 # clause is removed - length targets must not fight SYSTEM_PROMPT.
                 "High density: Expert-briefing level.",
-                "If sources and general knowledge are insufficient, respond with 'Insufficient information to answer.'"
+                "If sources and general knowledge are insufficient, respond with 'Insufficient information to answer.'",
             ]
 
             if q == "Continue":
@@ -295,31 +322,39 @@ class RoutesMixin:
             else:
                 task = "ANSWER FIRST: Lead with the direct answer. No preamble, no context-setting."
 
-            grounding = "GROUNDING: KNOWLEDGE GRAPH > SOURCES." if context_text else "GROUNDING: No sources available. Use general knowledge and cite as [*] which means based on general knowledge."
-            history_rule = "HISTORY: Refer to prior exchange for context. Ideally, do not repeat any claims." if prev_answer else None
+            grounding = (
+                "GROUNDING: KNOWLEDGE GRAPH > SOURCES."
+                if context_text
+                else "GROUNDING: No sources available. Use general knowledge and cite as [*] which means based on general knowledge."
+            )
+            history_rule = (
+                "HISTORY: Refer to prior exchange for context. Ideally, do not repeat any claims."
+                if prev_answer
+                else None
+            )
 
-            instructions = [task] + CORE_RULES + [grounding]
+            instructions = [task, *CORE_RULES, grounding]
             if history_rule:
                 instructions.append(history_rule)
 
-            numbered_instructions = "\n".join(f"{i+1}. {r}" for i, r in enumerate(instructions))
+            numbered_instructions = "\n".join(f"{i + 1}. {r}" for i, r in enumerate(instructions))
             system_message = f"""{SYSTEM}
 
 <CORE_DIRECTIVES>
 {numbered_instructions}
 </CORE_DIRECTIVES>"""
             user_message = f"""<GROUNDING_SOURCES>
-{context_text or 'None.'}
+{context_text or "None."}
 </GROUNDING_SOURCES>
 
 <HISTORY>
-{prev_answer or 'None.'}
+{prev_answer or "None."}
 </HISTORY>
 
 <USER_QUERY>{q}</USER_QUERY>"""
 
             def stream_gemini():
-                if '?' in self.endpoint_url:
+                if "?" in self.endpoint_url:
                     url = f"{self.endpoint_url}&key={self.api_key}"
                 else:
                     url = f"{self.endpoint_url}?key={self.api_key}"
@@ -327,91 +362,96 @@ class RoutesMixin:
                 conn = None
                 try:
                     conn, path = _get_streaming_connection(url)
-                    payload = json.dumps({
-                        "systemInstruction": {"parts": [{"text": system_message}]},
-                        "contents": [{"parts": [{"text": user_message}]}],
-                        "generationConfig": {"maxOutputTokens": min(self.max_tokens * 4, 8192), "temperature": self.temperature}
-                    })
-                    conn.request("POST", path, body=payload.encode('utf-8'), headers={"Content-Type": "application/json"})
+                    payload = json.dumps(
+                        {
+                            "systemInstruction": {"parts": [{"text": system_message}]},
+                            "contents": [{"parts": [{"text": user_message}]}],
+                            "generationConfig": {
+                                "maxOutputTokens": min(self.max_tokens * 4, 8192),
+                                "temperature": self.temperature,
+                            },
+                        }
+                    )
+                    conn.request(
+                        "POST", path, body=payload.encode("utf-8"), headers={"Content-Type": "application/json"}
+                    )
                     res = conn.getresponse()
-                     
+
                     if res.status != 200:
-                        body = res.read(2048).decode('utf-8', errors='replace')[:500]
+                        body = res.read(2048).decode("utf-8", errors="replace")[:500]
                         logger.error(f"{PLUGIN_NAME}: Gemini API {res.status}: {body}")
                         yield f"\n⚠️ API error {res.status}. Check server logs.\n"
                         return
 
                     decoder = json.JSONDecoder()
-                    utf8_decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+                    utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
                     buffer = ""
                     while True:
                         chunk = res.read(STREAM_CHUNK_SIZE)
-                        if not chunk: 
-                            buffer += utf8_decoder.decode(b'', final=True)
+                        if not chunk:
+                            buffer += utf8_decoder.decode(b"", final=True)
                             break
                         buffer += utf8_decoder.decode(chunk)
                         while buffer:
                             buffer = buffer.lstrip()
-                            if buffer.startswith('['):
+                            if buffer.startswith(("[", ",", "]")):
                                 buffer = buffer[1:].lstrip()
-                            elif buffer.startswith(','):
-                                buffer = buffer[1:].lstrip()
-                            elif buffer.startswith(']'):
-                                buffer = buffer[1:].lstrip()
-                                
-                            if not buffer: break
+
+                            if not buffer:
+                                break
                             try:
                                 obj, idx = decoder.raw_decode(buffer)
                                 items = obj if isinstance(obj, list) else [obj]
                                 for item in items:
                                     if not isinstance(item, dict):
                                         continue
-                                    
-                                    if 'promptFeedback' in item and item['promptFeedback'].get('blockReason'):
+
+                                    if "promptFeedback" in item and item["promptFeedback"].get("blockReason"):
                                         yield f"\n⚠️ Gemini blocked prompt. Reason: {item['promptFeedback']['blockReason']}\n"
                                         return
-                                        
-                                    candidates = item.get('candidates')
+
+                                    candidates = item.get("candidates")
                                     if not isinstance(candidates, list) or len(candidates) == 0:
                                         continue
-                                        
+
                                     first_candidate = candidates[0]
                                     if not isinstance(first_candidate, dict):
                                         continue
-                                    
-                                    gfr = first_candidate.get('finishReason')
-                                    if isinstance(gfr, str) and gfr:
-                                        stream_status['finish_reason'] = gfr
 
-                                    if first_candidate.get('finishReason') == 'SAFETY':
+                                    gfr = first_candidate.get("finishReason")
+                                    if isinstance(gfr, str) and gfr:
+                                        stream_status["finish_reason"] = gfr
+
+                                    if first_candidate.get("finishReason") == "SAFETY":
                                         yield "\n⚠️ Gemini stopped generation due to safety filters.\n"
                                         return
-                                        
-                                    content = first_candidate.get('content')
+
+                                    content = first_candidate.get("content")
                                     if not isinstance(content, dict):
                                         continue
-                                        
-                                    parts = content.get('parts')
+
+                                    parts = content.get("parts")
                                     if not isinstance(parts, list) or len(parts) == 0:
                                         continue
-                                        
+
                                     first_part = parts[0]
                                     if isinstance(first_part, dict):
-                                        text = first_part.get('text')
+                                        text = first_part.get("text")
                                         if text and isinstance(text, str):
                                             yield text
-                                            
+
                                 buffer = buffer[idx:]
-                            except json.JSONDecodeError: 
+                            except json.JSONDecodeError:
                                 break
-                            except Exception as parse_err:
+                            except Exception as parse_err:  # noqa: BLE001 - skip one malformed chunk
                                 logger.debug(f"{PLUGIN_NAME}: Ignored malformed Gemini chunk. Error: {parse_err}")
                                 break
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 - stream boundary reports the failure
                     logger.error(f"{PLUGIN_NAME}: Gemini stream error: {e}")
                     yield f"\n⚠️ Connection Error: {e}\n"
                 finally:
-                    if conn: conn.close()
+                    if conn:
+                        conn.close()
 
             def _openai_once(messages, tool_out, tool_mode):
                 conn = None
@@ -422,7 +462,7 @@ class RoutesMixin:
                         "messages": messages,
                         "stream": True,
                         "max_tokens": self.max_tokens,
-                        "temperature": self.temperature
+                        "temperature": self.temperature,
                     }
                     body.update(reasoning_request_body(self.extra_body, thinking_effort))
                     if tool_mode:
@@ -433,33 +473,34 @@ class RoutesMixin:
                         "Content-Type": "application/json",
                         "Accept": "text/event-stream",
                         "HTTP-Referer": "https://github.com/searxng/searxng",
-                        "X-Title": "SearXNG"
+                        "X-Title": "SearXNG",
                     }
-                    if self.provider == 'azure':
-                        headers['api-key'] = self.api_key
+                    if self.provider == "azure":
+                        headers["api-key"] = self.api_key
                     else:
-                        headers['Authorization'] = f"Bearer {self.api_key}"
-                    conn.request("POST", path, body=payload.encode('utf-8'), headers=headers)
+                        headers["Authorization"] = f"Bearer {self.api_key}"
+                    conn.request("POST", path, body=payload.encode("utf-8"), headers=headers)
                     res = conn.getresponse()
 
                     if res.status != 200:
-                        body = res.read(2048).decode('utf-8', errors='replace')[:500]
-                        logger.error(f"{PLUGIN_NAME}: {self.provider} API {res.status}: {body}")
+                        error_body = res.read(2048).decode("utf-8", errors="replace")[:500]
+                        logger.error(f"{PLUGIN_NAME}: {self.provider} API {res.status}: {error_body}")
                         yield f"\n⚠️ API error {res.status}. Check server logs.\n"
                         return
 
                     decoder = json.JSONDecoder()
-                    tool_calls = {}
+                    tool_calls: dict[int, dict[str, str]] = {}
                     in_reasoning_block = False
-                    
+
                     while True:
                         line_bytes = res.readline()
-                        if not line_bytes: break
-                        
-                        line = line_bytes.decode('utf-8', errors='replace').strip()
-                        if not line: 
+                        if not line_bytes:
+                            break
+
+                        line = line_bytes.decode("utf-8", errors="replace").strip()
+                        if not line:
                             continue
-                            
+
                         if line.startswith("data: "):
                             data_str = line[6:].strip()
                             if data_str == "[DONE]":
@@ -471,17 +512,21 @@ class RoutesMixin:
                                 obj, _ = decoder.raw_decode(data_str)
                                 if not isinstance(obj, dict):
                                     continue
-                                
+
                                 # Catch upstream errors
                                 if "error" in obj:
-                                    err_msg = obj["error"].get("message", str(obj["error"])) if isinstance(obj["error"], dict) else str(obj["error"])
+                                    err_msg = (
+                                        obj["error"].get("message", str(obj["error"]))
+                                        if isinstance(obj["error"], dict)
+                                        else str(obj["error"])
+                                    )
                                     yield f"\n⚠️ API Error: {err_msg}\n"
                                     return
-                                    
+
                                 choices = obj.get("choices")
                                 if not isinstance(choices, list) or len(choices) == 0:
                                     continue
-                                    
+
                                 choice = choices[0]
                                 if not isinstance(choice, dict):
                                     continue
@@ -493,7 +538,7 @@ class RoutesMixin:
                                 delta = choice.get("delta")
                                 if not isinstance(delta, dict):
                                     continue
-                                
+
                                 reasoning = delta.get("reasoning_content")
                                 tool_delta = delta.get("tool_calls")
                                 if isinstance(tool_delta, list):
@@ -515,13 +560,13 @@ class RoutesMixin:
                                                 slot["arguments"] += fn["arguments"]
 
                                 content = delta.get("content")
-                                
+
                                 if reasoning and isinstance(reasoning, str):
                                     if not in_reasoning_block:
                                         yield REASONING_OPEN_TOKEN + "\n"
                                         in_reasoning_block = True
                                     yield defang_research_tokens(reasoning)
-                                    
+
                                 if content and isinstance(content, str):
                                     if in_reasoning_block:
                                         yield "\n" + REASONING_CLOSE_TOKEN + "\n\n"
@@ -529,19 +574,18 @@ class RoutesMixin:
                                     yield defang_research_tokens(content)
                             except json.JSONDecodeError:
                                 pass
-                            except Exception as parse_err:
+                            except Exception as parse_err:  # noqa: BLE001 - skip one malformed chunk
                                 logger.debug(f"{PLUGIN_NAME}: Ignored malformed OpenAI chunk. Error: {parse_err}")
-                                pass
-                    
+
                     tool_out["calls"] = tool_calls
                     if in_reasoning_block:
                         yield "\n" + REASONING_CLOSE_TOKEN + "\n\n"
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 - stream boundary reports the failure
                     logger.error(f"{PLUGIN_NAME}: {self.provider} stream error: {e}")
                     yield f"\n⚠️ Connection Error: {e}\n"
                 finally:
-                    if conn: conn.close()
-
+                    if conn:
+                        conn.close()
 
             def stream_openai_compatible():
                 """Stream an answer, searching through SearXNG when the model asks.
@@ -557,7 +601,7 @@ class RoutesMixin:
                 visit. Truncating the loop degrades the answer; omitting it
                 degrades the instance.
                 """
-                messages = [
+                messages: list[dict[str, typing.Any]] = [
                     {"role": "system", "content": system_message},
                     {"role": "user", "content": user_message},
                 ]
@@ -621,7 +665,7 @@ class RoutesMixin:
                     transcript would leave the instruction in place for any later
                     round, where it would read as a repeated command.
                     """
-                    asked_final = messages + [{"role": "user", "content": FINAL_NUDGE}]
+                    asked_final = [*messages, {"role": "user", "content": FINAL_NUDGE}]
                     # Nothing may come back from this call, so no tool sink is passed:
                     # a call that cannot be executed must not be accumulated as if it
                     # could be.
@@ -634,29 +678,30 @@ class RoutesMixin:
                     # a model that keeps returning already-searched queries executes
                     # nothing, never exhausts the search budget, and would otherwise
                     # loop while holding a serving thread.
-                    if (searches_run >= self.max_search_calls
-                            or rounds >= WEB_SEARCH_MAX_ROUNDS_CAP):
+                    if searches_run >= self.max_search_calls or rounds >= WEB_SEARCH_MAX_ROUNDS_CAP:
                         yield from final_answer()
                         return
 
-                    tool_out = {}
+                    tool_out: dict[str, typing.Any] = {}
                     yield from _openai_once(messages, tool_out, "auto")
 
                     calls = tool_out.get("calls") or {}
                     if not calls:
                         return
 
-                    ordered = []
+                    ordered: list[dict[str, typing.Any]] = []
                     for key in sorted(calls):
                         call = calls[key]
                         name = (call.get("name") or "").strip()
                         if not name:
                             continue
-                        ordered.append({
-                            "id": call.get("id") or f"call_{rounds}_{key}",
-                            "type": "function",
-                            "function": {"name": name, "arguments": call.get("arguments") or "{}"},
-                        })
+                        ordered.append(
+                            {
+                                "id": call.get("id") or f"call_{rounds}_{key}",
+                                "type": "function",
+                                "function": {"name": name, "arguments": call.get("arguments") or "{}"},
+                            }
+                        )
                     if not ordered:
                         # Deltas arrived but no name survived, so there is nothing to
                         # call and no protocol-valid way to continue. Answer with what
@@ -665,41 +710,49 @@ class RoutesMixin:
 
                     messages.append({"role": "assistant", "content": None, "tool_calls": ordered})
 
-                    for position, call in enumerate(ordered):
+                    for call in ordered:
                         fname = call["function"]["name"]
                         cid = call["id"]
                         if fname != WEB_SEARCH_TOOL_NAME:
                             # Answering a call we never advertised would reward a
                             # hallucinated tool name with fabricated authority.
-                            messages.append({
-                                "role": "tool", "tool_call_id": cid,
-                                "content": f"Unknown tool: {fname}",
-                            })
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": cid,
+                                    "content": f"Unknown tool: {fname}",
+                                }
+                            )
                             continue
 
                         try:
                             args = json.loads(call["function"]["arguments"] or "{}")
                         except (ValueError, TypeError):
                             args = {}
-                        query = _normalise_search_query(
-                            args.get("query") if isinstance(args, dict) else None)
+                        query = _normalise_search_query(args.get("query") if isinstance(args, dict) else None)
 
                         if not query or time.monotonic() > deadline:
-                            messages.append({
-                                "role": "tool", "tool_call_id": cid,
-                                "content": "Search unavailable. Answer from the sources already provided.",
-                            })
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": cid,
+                                    "content": "Search unavailable. Answer from the sources already provided.",
+                                }
+                            )
                             continue
 
                         if query.lower() in asked:
                             # The loop's cheapest runaway is the same query again, and
                             # each repeat costs an engine hit against a rate limit that
                             # our own previous hit already tripped.
-                            messages.append({
-                                "role": "tool", "tool_call_id": cid,
-                                "content": "Already searched for this exact query. "
-                                           "Answer using the sources already provided.",
-                            })
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": cid,
+                                    "content": "Already searched for this exact query. "
+                                    "Answer using the sources already provided.",
+                                }
+                            )
                             continue
 
                         # Two checks gate the search, and their order is deliberate.
@@ -718,11 +771,13 @@ class RoutesMixin:
                         # empty completion, so trimming the list would trade a wrong
                         # count for a blank answer.
                         if searches_run >= self.max_search_calls:
-                            messages.append({
-                                "role": "tool", "tool_call_id": cid,
-                                "content": "Search budget reached. Answer now from the "
-                                           "sources already provided.",
-                            })
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": cid,
+                                    "content": "Search budget reached. Answer now from the sources already provided.",
+                                }
+                            )
                             continue
 
                         asked.add(query.lower())
@@ -735,18 +790,20 @@ class RoutesMixin:
                         # defang first: the query is model-authored, and an embedded
                         # close token would end the span early and let the rest of it
                         # be read as answer prose.
-                        yield (RESEARCH_OPEN_TOKEN
-                               + defang_research_tokens(query) + "\n")
+                        yield (RESEARCH_OPEN_TOKEN + defang_research_tokens(query) + "\n")
 
-                        found = _run_self_search(self, query, captured_request,
-                                                  captured_app, lang,
-                                                  next_index - 1, cited)
+                        found = _run_self_search(
+                            self, query, captured_request, captured_app, lang, next_index - 1, cited
+                        )
                         if found is None:
                             yield RESEARCH_CLOSE_TOKEN
-                            messages.append({
-                                "role": "tool", "tool_call_id": cid,
-                                "content": "No results. Answer from the sources already provided.",
-                            })
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": cid,
+                                    "content": "No results. Answer from the sources already provided.",
+                                }
+                            )
                             continue
 
                         context_str, sources, count = found
@@ -756,23 +813,26 @@ class RoutesMixin:
                         # an alignment that drifts silently mislabels every citation.
                         # Remote strings again: a page titled with our close token
                         # would otherwise end this span before the sources arrived.
-                        yield (json.dumps({"s": _defang_sources(sources), "n": next_index},
-                                          ensure_ascii=False)
-                               + RESEARCH_CLOSE_TOKEN)
+                        yield (
+                            json.dumps({"s": _defang_sources(sources), "n": next_index}, ensure_ascii=False)
+                            + RESEARCH_CLOSE_TOKEN
+                        )
 
                         for src_obj in sources:
-                            if isinstance(src_obj, dict) and isinstance(src_obj.get('u'), str):
-                                cited.add(src_obj['u'])
+                            if isinstance(src_obj, dict) and isinstance(src_obj.get("u"), str):
+                                cited.add(src_obj["u"])
                         next_index += count
 
                         # Only the three fields the OpenAI tool protocol defines:
                         # strict routers reject unknown keys, and a rejected request
                         # here would surface as an answer that never arrives.
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": cid,
-                            "content": context_str,
-                        })
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": cid,
+                                "content": context_str,
+                            }
+                        )
 
                     rounds += 1
                     if time.monotonic() > deadline:
@@ -795,7 +855,7 @@ class RoutesMixin:
             # just read, which is exactly the required behaviour.  (A thinking
             # request stores nothing at all, so for it there is no row to read or
             # overwrite; the same call simply declines.  See AnswerCache.put.)
-            cache_worthy = (not prev_answer) and bool(q.strip()) and q.strip() != 'Continue'
+            cache_worthy = (not prev_answer) and bool(q.strip()) and q.strip() != "Continue"
             cached_query = q
             cached_lang = lang
 
@@ -826,6 +886,7 @@ class RoutesMixin:
                 gen_fn() with no arguments, and handing it a one-argument
                 function would fail only when that provider is configured.
                 """
+
                 def streamed():
                     collected = []
                     for piece in inner():
@@ -840,16 +901,20 @@ class RoutesMixin:
                     # titles and snippets, and a literal reasoning opener inside one
                     # would otherwise make the reasoning scrubber truncate everything
                     # after it -- the client saw the full answer, the cache row lost it.
-                    cache_answer(strip_reasoning_spans(strip_research_spans(''.join(collected))),
-                                 stream_status.get('finish_reason'))
+                    cache_answer(
+                        strip_reasoning_spans(strip_research_spans("".join(collected))),
+                        stream_status.get("finish_reason"),
+                    )
+
                 return streamed
 
             if cache_worthy:
                 generator = caching(generator)
 
-            return Response(generator(), mimetype='text/event-stream', headers={
-                'X-Accel-Buffering': 'no',
-                'Cache-Control': 'no-cache, no-store',
-                'Connection': 'keep-alive'
-            })
+            return Response(
+                generator(),
+                mimetype="text/event-stream",
+                headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache, no-store", "Connection": "keep-alive"},
+            )
+
         return True

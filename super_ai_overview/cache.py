@@ -4,11 +4,13 @@ Only the answer text is stored, never citation URLs, and every entry point is
 best-effort: a cache failure degrades to "no cached answer" rather than
 breaking a search.
 """
+
 import hashlib
 import sqlite3
 import threading
 import time
 import typing
+from pathlib import Path
 
 from . import logger
 from .constants import ERROR_MARKER, PLUGIN_NAME
@@ -62,18 +64,7 @@ class AnswerCache:
       can never be served past its TTL even if eviction has not run yet.
     """
 
-    _SCHEMA = """
-        CREATE TABLE IF NOT EXISTS super_ai_overview (
-            key          TEXT PRIMARY KEY,
-            answer       TEXT    NOT NULL,
-            created_at   REAL    NOT NULL,
-            accessed_at  REAL    NOT NULL DEFAULT 0,
-            hits         INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS ix_super_ai_overview_created ON super_ai_overview (created_at);
-        CREATE INDEX IF NOT EXISTS ix_super_ai_overview_recent
-            ON super_ai_overview ((COALESCE(NULLIF(accessed_at, 0), created_at)));
-    """
+    _SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
 
     def __init__(self, path: str, ttl_sec: float, max_rows: int, enabled: bool = True):
         self.path = path
@@ -117,7 +108,7 @@ class AnswerCache:
 
     # -- api ------------------------------------------------------------
 
-    def get(self, query: str, lang: str) -> typing.Optional[dict]:
+    def get(self, query: str, lang: str) -> dict | None:
         """Return the cached entry for this query/language, or None.
 
         Takes no reasoning preference, and that removal is the whole point of an
@@ -144,8 +135,7 @@ class AnswerCache:
             self._ensure_schema()
             con = self._connect()
             cur = con.execute(
-                "SELECT answer, created_at FROM super_ai_overview "
-                "WHERE key = ? AND created_at > ?",
+                "SELECT answer, created_at FROM super_ai_overview WHERE key = ? AND created_at > ?",
                 (key, now - self.ttl_sec),
             )
             row = cur.fetchone()
@@ -167,8 +157,7 @@ class AnswerCache:
             logger.warning("%s: answer cache read failed, generating instead: %s", PLUGIN_NAME, exc)
             return None
 
-    def put(self, query: str, lang: str, answer: str,
-            finish_reason: typing.Optional[str] = None) -> bool:
+    def put(self, query: str, lang: str, answer: str, finish_reason: str | None = None) -> bool:
         """Store (or overwrite) the initial answer.  Returns True when stored.
 
         Refuses anything that is not a real answer: empty text, an upstream
@@ -256,9 +245,7 @@ class AnswerCache:
         Trimming ranks by last activity rather than insertion so a frequently
         re-read answer outranks one generated long ago and never looked at.
         """
-        expired = con.execute(
-            "DELETE FROM super_ai_overview WHERE created_at <= ?", (now - self.ttl_sec,)
-        ).rowcount
+        expired = con.execute("DELETE FROM super_ai_overview WHERE created_at <= ?", (now - self.ttl_sec,)).rowcount
         trimmed = 0
         if self.max_rows > 0:
             trimmed = con.execute(
@@ -271,7 +258,9 @@ class AnswerCache:
         if expired or trimmed:
             logger.info(
                 "%s: answer cache sweep dropped %d expired, %d over capacity (%d rows kept)",
-                PLUGIN_NAME, expired, trimmed,
+                PLUGIN_NAME,
+                expired,
+                trimmed,
                 con.execute("SELECT COUNT(*) FROM super_ai_overview").fetchone()[0],
             )
 
@@ -322,19 +311,25 @@ def cache_key(query: str, lang: str) -> str:
     if not folded:
         return ""
     lang_part = (lang or "all").strip().lower()
-    digest = hashlib.sha256(f"{folded.casefold()}\x00{lang_part}".encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(f"{folded.casefold()}\x00{lang_part}".encode()).hexdigest()
     return f"super_ai_overview:v1:{digest}"
 
 
 # Provider finish reasons meaning "this answer was cut short or suppressed".
 # A set so a new provider's spelling is a one-line addition here rather than a
 # change to the caching logic.
-TRUNCATED_FINISH_REASONS = frozenset({
-    "length", "max_tokens", "content_filter", "safety", "recitation",
-})
+TRUNCATED_FINISH_REASONS = frozenset(
+    {
+        "length",
+        "max_tokens",
+        "content_filter",
+        "safety",
+        "recitation",
+    }
+)
 
 
-def is_storable(answer: typing.Any, finish_reason: typing.Optional[str] = None) -> bool:
+def is_storable(answer: typing.Any, finish_reason: str | None = None) -> bool:
     """True only for text worth caching for days.
 
     An empty answer, or one carrying the plugin's own upstream-error notice, is a
@@ -354,6 +349,4 @@ def is_storable(answer: typing.Any, finish_reason: typing.Optional[str] = None) 
         return False
     if ERROR_MARKER in text:
         return False
-    if finish_reason and finish_reason.strip().lower() in TRUNCATED_FINISH_REASONS:
-        return False
-    return True
+    return not (finish_reason and finish_reason.strip().lower() in TRUNCATED_FINISH_REASONS)

@@ -1626,7 +1626,7 @@ console.log('\n=== MARKDOWN REGRESSIONS (BUG-27..32) ===');
         const h = box.querySelector('.sxng-md-h');
         return h ? h.textContent : null;
     };
-    /* Mirror of the frontend streaming commit path (frontend_js.py
+    /* Mirror of the frontend streaming commit path (assets/frontend.js
        appendMdLine/openFence): opener via renderMarkdown, body lines via
        appendCodeLine. `strip` applies mdFenceDedent exactly as the fixed
        caller must (record the opener indent, dedent before appending). */
@@ -1694,7 +1694,7 @@ console.log('\n=== MARKDOWN REGRESSIONS (BUG-27..32) ===');
     }
 
     /* BUG-30: the shared dedent helper the streaming caller uses. The
-       frontend_js.py openFence caller now records the opener indent
+       assets/frontend.js openFence caller now records the opener indent
        (openFence.strip) and runs body lines through mdFenceDedent before
        appendCodeLine; end-to-end parity is pinned in tests/stream.mjs
        (real-browser, chunk sizes 1/5/200). This block pins the helper API

@@ -5,6 +5,7 @@ through SearXNG itself rather than a third-party API. Tool calling is gated on
 a probe against the configured endpoint, so a model that role-plays a tool
 request is never trusted.
 """
+
 import hashlib
 import re
 
@@ -31,15 +32,15 @@ from .reasoning import reasoning_request_body
 # when that probe does not come back with a real tool_calls finish.
 # ---------------------------------------------------------------------------
 
-WEB_SEARCH_TOOL_NAME = 'web_search'
+WEB_SEARCH_TOOL_NAME = "web_search"
 
 # Delimiters of a server-authored control span inside the answer stream. Built
 # by concatenation, and matched by these same names on both sides, because a
 # literal typed twice in two languages is a literal that drifts.
-RESEARCH_OPEN_TOKEN = '[[' + 'sxng_research' + ']]'
-RESEARCH_CLOSE_TOKEN = '[[' + '/sxng_research' + ']]'
+RESEARCH_OPEN_TOKEN = "[[" + "sxng_research" + "]]"
+RESEARCH_CLOSE_TOKEN = "[[" + "/sxng_research" + "]]"
 _RESEARCH_SPAN_RE = re.compile(
-    re.escape(RESEARCH_OPEN_TOKEN) + r'.*?' + re.escape(RESEARCH_CLOSE_TOKEN),
+    re.escape(RESEARCH_OPEN_TOKEN) + r".*?" + re.escape(RESEARCH_CLOSE_TOKEN),
     re.DOTALL,
 )
 
@@ -95,7 +96,7 @@ WEB_SEARCH_TOOL_SCHEMA = {
 }
 
 WEB_SEARCH_SYSTEM_NOTE = (
-    "TOOL: you may call `{tool}` to search this SearXNG instance. Use it "
+    f"TOOL: you may call `{WEB_SEARCH_TOOL_NAME}` to search this SearXNG instance. Use it "
     "whenever the supplied sources do not fully answer the question, or when a "
     "fact depends on something recent that the sources do not establish. Call "
     "it as often as you need, one distinct query per call, then answer from the "
@@ -107,13 +108,13 @@ WEB_SEARCH_SYSTEM_NOTE = (
     # refusal and zero searches, so the feature was present, enabled, probed as
     # supported, and never used. The refusal must be explicitly unavailable
     # while a search is one call away.
-    "While `{tool}` is available, the reply 'Insufficient information to "
+    f"While `{WEB_SEARCH_TOOL_NAME}` is available, the reply 'Insufficient information to "
     "answer' is not permitted: search first, and only say what you could not "
     "establish after searching.\n"
     "Cite every claim with [n] using the numbers shown. Numbers continue across "
     "calls, so a source returned by a search is cited by the number it was "
     "given, not by restarting at 1."
-).format(tool=WEB_SEARCH_TOOL_NAME)
+)
 
 # Appended as a final user turn when the loop runs out of rounds. Without it the
 # last request is a transcript that ends with tool results and no instruction,
@@ -121,9 +122,11 @@ WEB_SEARCH_SYSTEM_NOTE = (
 # round that forbids the call, that leaves nothing to stream. Naming the limit in
 # the sentence keeps the model from trying: it is told to answer from what it
 # already has, not merely to answer.
-FINAL_NUDGE = ("You have reached the search limit. Answer now, in full, from the "
-               "sources already provided, citing each claim with its [n]. Do not "
-               "call any tool.")
+FINAL_NUDGE = (
+    "You have reached the search limit. Answer now, in full, from the "
+    "sources already provided, citing each claim with its [n]. Do not "
+    "call any tool."
+)
 
 # A single dict per process, not per request: the probe costs a full completion,
 # and the endpoint does not change capability between two visitors' questions.
@@ -142,7 +145,7 @@ class _CapturedRequest:
     and hands this wrapper around, whose only job is to answer that one call.
     """
 
-    __slots__ = ('_request',)
+    __slots__ = ("_request",)
 
     def __init__(self, request_obj):
         self._request = request_obj
@@ -153,7 +156,7 @@ class _CapturedRequest:
     def __getattr__(self, name):
         # Reached only when normal lookup fails, including a lookup of _request
         # itself during construction or unpickling -- which would recurse forever.
-        if name == '_request':
+        if name == "_request":
             raise AttributeError(name)
         return getattr(self._request, name)
 
@@ -171,14 +174,14 @@ def strip_research_spans(text):
     opening marker, and a stray closing marker is dropped.
     """
     if not text:
-        return ''
+        return ""
     if RESEARCH_OPEN_TOKEN not in text and RESEARCH_CLOSE_TOKEN not in text:
         return text
-    out = _RESEARCH_SPAN_RE.sub('', text)
+    out = _RESEARCH_SPAN_RE.sub("", text)
     open_at = out.find(RESEARCH_OPEN_TOKEN)
     if open_at != -1:
         out = out[:open_at]
-    return out.replace(RESEARCH_CLOSE_TOKEN, '')
+    return out.replace(RESEARCH_CLOSE_TOKEN, "")
 
 
 def defang_research_tokens(text):
@@ -208,7 +211,7 @@ def defang_research_tokens(text):
     # that changes the string removes at least one token and so makes it
     # strictly shorter, and length is bounded below by zero.
     while True:
-        cleaned = text.replace(RESEARCH_OPEN_TOKEN, '').replace(RESEARCH_CLOSE_TOKEN, '')
+        cleaned = text.replace(RESEARCH_OPEN_TOKEN, "").replace(RESEARCH_CLOSE_TOKEN, "")
         if cleaned == text:
             return text
         text = cleaned
@@ -220,8 +223,7 @@ def _defang_sources(sources):
     for row in sources if isinstance(sources, list) else []:
         if not isinstance(row, dict):
             continue
-        clean.append({k: defang_research_tokens(v) if isinstance(v, str) else v
-                      for k, v in row.items()})
+        clean.append({k: defang_research_tokens(v) if isinstance(v, str) else v for k, v in row.items()})
     return clean
 
 
@@ -235,8 +237,12 @@ def _tool_support(plugin):
     deployment that cannot search is a worse outcome than one that cannot
     search, and unlike a visible error this failure costs nothing.
     """
-    key = (plugin.endpoint_url, plugin.model, plugin.provider,
-           hashlib.sha256((plugin.api_key or '').encode('utf-8')).hexdigest()[:16])
+    key = (
+        plugin.endpoint_url,
+        plugin.model,
+        plugin.provider,
+        hashlib.sha256((plugin.api_key or "").encode("utf-8")).hexdigest()[:16],
+    )
     cached = _TOOL_SUPPORT_CACHE.get(key)
     if cached is not None:
         return cached
@@ -245,12 +251,16 @@ def _tool_support(plugin):
     try:
         payload = {
             "model": plugin.model,
-            "messages": [{
-                "role": "user",
-                "content": ("What is the current population of Tokyo? You must "
-                            "use the web_search tool to look it up before "
-                            "answering; do not answer from memory."),
-            }],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": (
+                        "What is the current population of Tokyo? You must "
+                        "use the web_search tool to look it up before "
+                        "answering; do not answer from memory."
+                    ),
+                }
+            ],
             "stream": False,
             "max_tokens": 64,
             "temperature": 0.0,
@@ -270,10 +280,8 @@ def _tool_support(plugin):
         logger.debug(f"{PLUGIN_NAME}: tool support probe failed: {exc}")
 
     _TOOL_SUPPORT_CACHE[key] = supported
-    logger.info(f"{PLUGIN_NAME}: native tool calling "
-                f"{'supported' if supported else 'unavailable'} for {plugin.model}")
+    logger.info(f"{PLUGIN_NAME}: native tool calling {'supported' if supported else 'unavailable'} for {plugin.model}")
     return supported
-
 
 
 def _normalise_search_query(raw):
@@ -285,19 +293,23 @@ def _normalise_search_query(raw):
     an over-long query is a question, and questions are what got us here.
     """
     if not isinstance(raw, str):
-        return ''
+        return ""
     query = raw.strip()
     for _ in range(2):
         query = query.strip()
-        if len(query) >= 2 and query[0] == query[-1] and query[0] in ('"', "'", '`'):
+        if len(query) >= 2 and query[0] == query[-1] and query[0] in ('"', "'", "`"):
             query = query[1:-1]
     # The separator after the prefix word is a colon or whitespace: the
     # docstring's own examples ("Search for:") are the colon form, and a
     # prefix that survives into the engine query costs a round-trip that
     # returns nothing useful.
-    query = re.sub(r'^(?:please\s+)?(?:search(?:\s+the\s+web)?\s+for|look\s+up|find(?:\s+out)?(?:\s+about)?)(?:\s*:\s*|\s+)',
-                   '', query, flags=re.IGNORECASE).strip()
-    query = re.sub(r'\s+', ' ', query)
+    query = re.sub(
+        r"^(?:please\s+)?(?:search(?:\s+the\s+web)?\s+for|look\s+up|find(?:\s+out)?(?:\s+about)?)(?:\s*:\s*|\s+)",
+        "",
+        query,
+        flags=re.IGNORECASE,
+    ).strip()
+    query = re.sub(r"\s+", " ", query)
     return query[:WEB_SEARCH_QUERY_CHARS]
 
 
@@ -325,12 +337,12 @@ def _run_self_search(plugin, query, request_obj, app_obj, lang, offset, exclude_
         logger.warning(f"{PLUGIN_NAME}: self-search needs a captured app/request; disabled")
         return None
     try:
+        from searx.query import RawTextQuery
         from searx.search import SearchWithPlugins
         from searx.search.models import SearchQuery
-        from searx.query import RawTextQuery
         from searx.webadapter import get_engineref_from_category_list
 
-        preferences = getattr(request_obj, 'preferences', None)
+        preferences = getattr(request_obj, "preferences", None)
         disabled = preferences.engines.get_disabled() if preferences else []
         # LLM_TABS names the tabs the card renders on; this needs the categories
         # SearXNG actually has engines for, and the two namespaces only overlap by
@@ -341,9 +353,10 @@ def _run_self_search(plugin, query, request_obj, app_obj, lang, offset, exclude_
         # back to general rather than to an empty engine list, which would search
         # nothing and return nothing.
         from searx.engines import categories as engine_categories
+
         category_list = [c for c in sorted(plugin.allowed_tabs) if c in engine_categories]
         if not category_list:
-            category_list = ['general'] if 'general' in engine_categories else sorted(engine_categories)[:1]
+            category_list = ["general"] if "general" in engine_categories else sorted(engine_categories)[:1]
         if not category_list:
             logger.warning(f"{PLUGIN_NAME}: self-search has no usable categories")
             return None
@@ -363,7 +376,7 @@ def _run_self_search(plugin, query, request_obj, app_obj, lang, offset, exclude_
         search_query = SearchQuery(
             query=rtq.getQuery(),
             engineref_list=enginerefs,
-            lang=lang or 'all',
+            lang=lang or "all",
             pageno=1,
             timeout_limit=WEB_SEARCH_TIMEOUT_LIMIT_SEC,
         )
@@ -377,20 +390,18 @@ def _run_self_search(plugin, query, request_obj, app_obj, lang, offset, exclude_
         # the page, rather than a synthetic anonymous one that would search with
         # the visitor's engine choices lost.
         with app_obj.request_context(request_obj.environ):
-            result_container = SearchWithPlugins(
-                search_query, _CapturedRequest(request_obj), []).search()
+            result_container = SearchWithPlugins(search_query, _CapturedRequest(request_obj), []).search()
             ordered = result_container.get_ordered_results()
-            infoboxes_raw = getattr(result_container, 'infoboxes', []) or []
-            answers_raw = getattr(result_container, 'answers', []) or []
+            infoboxes_raw = getattr(result_container, "infoboxes", []) or []
+            answers_raw = getattr(result_container, "answers", []) or []
 
-        results, infoboxes, answers = plugin._parse_aux_results(
-            ordered, infoboxes_raw, answers_raw)
+        results, infoboxes, answers = plugin._parse_aux_results(ordered, infoboxes_raw, answers_raw)
     except Exception as exc:  # noqa: BLE001 -- a failed search is not a failed answer
         logger.warning(f"{PLUGIN_NAME}: self-search failed for {query!r}: {exc}")
         return None
 
     if exclude_urls:
-        results = [r for r in results if (r.get('url') or '') not in exclude_urls]
+        results = [r for r in results if (r.get("url") or "") not in exclude_urls]
     if not results:
         return None
 
@@ -398,5 +409,5 @@ def _run_self_search(plugin, query, request_obj, app_obj, lang, offset, exclude_
     context, urls = plugin._assemble_context(results, infoboxes, answers, offset)
     if not context or not urls:
         return None
-    sources = plugin._citation_sources(results[:len(urls)])
+    sources = plugin._citation_sources(results[: len(urls)])
     return context, sources, len(urls)

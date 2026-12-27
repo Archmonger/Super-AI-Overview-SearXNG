@@ -91,7 +91,7 @@ console.log('\n--- reduced motion: footer entrance gated ---');
 console.log('\n--- reasoning end: no chevron shift ---');
 {
     const { page, errors, close } = await open('light', 'hello', { every: 5, delay: 0 });
-    // Build the pill exactly as frontend_js.py pillEnsure() does.
+    // Build the pill exactly as assets/frontend.js pillEnsure() does.
     await page.evaluate(() => {
         const data = document.getElementById('sxng-stream-data');
         const d = document.createElement('details');

@@ -22,7 +22,8 @@ that is green without asserting anything.
 | `routes.py` | the HTTP routes (`RoutesMixin`) |
 | `search.py` | context assembly and the answer card (`SearchMixin`) |
 | `plugin.py` | `SXNGPlugin`, composed from the mixins |
-| `assets/` | the embedded CSS/HTML/JS strings |
+| `assets/` | the browser CSS/HTML/JS files and their loader |
+| `schema.sql` | SQLite answer-cache schema loaded by `cache.py` |
 
 The plugin class is assembled from mixins; no mixin defines `__init__`, so the
 constructor resolves to `Plugin.__init__` through the MRO. A mixin's methods see
@@ -31,16 +32,19 @@ the module that calls it -- do not rely on another mixin's namespace.
 
 ## Editing the embedded assets
 
-`assets/css.py`, `assets/html.py`, `assets/citation_helper.py`,
-`assets/interactive_js.py` and `assets/frontend_js.py` hold the browser code as
-Python string constants. Two hazards:
+Browser code lives in dedicated files under `assets/`: `card.css`, `card.html`,
+`interactive.css`, `interactive.html`, `citation_helper.js`, `interactive.js`,
+`frontend.js`, `hide_native.js` and `stream_body.js`. `assets/__init__.py` reads
+them at import time, and `tests/parts.mjs` reads the same files for its fixtures.
 
-- `INTERACTIVE_CSS` is a plain string needing single braces, while the theme
-  palette blocks inside the `html_payload` f-string in `search.py` need doubled
-  ones. Brace counting that merely balances will not catch a mistake here -- check
-  the CSS as actually delivered to a browser.
-- `FRONTEND_JS_TEMPLATE` is assembled by chained `.replace()` calls in
-  `search.py`; a token typo leaves the literal `__TOKEN__` in the page.
+- `search.py` fills every `__TOKEN__` placeholder once through
+  `_fill_template()`. Source files use normal single-brace CSS and JavaScript;
+  there is no doubled-brace escaping layer, and replacing one token cannot rewrite
+  text already injected by another.
+- Keep the placeholders in the asset files and the `js_tokens` / `card_tokens`
+  mappings in `search.py` in sync. A token typo or missing entry ships the literal
+  `__TOKEN__` in the page. `assets/citation_helper.js` has its own quoted
+  `"__CITE_REASON__"` placeholder, filled before the helper is injected.
 
 Use an editor or a Python script, not `sed`, for content containing `/` or
 backticks.
@@ -53,8 +57,16 @@ npm run test         # 20 deterministic suites, no instance required
 npm run test:py      # host unit tests (cache layer, reasoning-flag request body, config parsing)
 ```
 
+Python quality gates (configuration is in `pyproject.toml`):
+
+```bash
+ruff format --check super_ai_overview tests/python
+ruff check super_ai_overview tests/python
+uvx --from mypy mypy
+```
+
 The suites need no SearXNG running: each builds a page from the package's own
-embedded assets or starts its own localhost server. `markdown-it` and `marked`
+asset files or starts its own localhost server. `markdown-it` and `marked`
 are **oracles only** -- they exist to check our renderer against a reference
 implementation, and nothing imports them at runtime.
 
@@ -108,8 +120,8 @@ answer prose, and nothing rendered wrongly enough for any earlier layer to notic
 
 Each of these produced a false green once, so read them before writing a test:
 
-- Assert against the delivered bytes, not the fragment you spliced. Doubled braces
-  in a single-brace string delivered CSS the parser dropped, while every
+- Assert against the delivered bytes, not the fragment you spliced. Template
+  escaping drift once delivered CSS the browser parser dropped, while every
   element-level assertion still passed.
 - Escape injected JSON the way the plugin's `safe_json` does (`<`, `>`, `&` to
   unicode escapes). A harness using raw `JSON.stringify` renders a page the server

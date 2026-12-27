@@ -4,6 +4,7 @@ One knob, ``LLM_THINKING_EFFORT``; the visitor's cookie can override it per
 request. The scrubber keeps reasoning markers out of the answer text and out
 of the shared cache.
 """
+
 import re
 
 # The thinking model (2026-10-05).
@@ -46,13 +47,13 @@ import re
 #: select it to inherit that deployment default. Both are the same request; the
 #: dropdown still needs the value to show "Server default" rather than whichever
 #: level the deployment happens to be configured for.
-THINKING_EFFORTS = ('unset', 'none', 'low', 'medium', 'high')
+THINKING_EFFORTS = ("unset", "none", "low", "medium", "high")
 
 #: The effort used when LLM_THINKING_EFFORT is absent or invalid. This is not
 #: the same thing as the dropdown's first option: "Server default" is the unset
 #: value, which means "inherit this fallback", and a fresh browser still displays
 #: it even though the request asks for low.
-THINKING_EFFORT_DEFAULT = 'low'
+THINKING_EFFORT_DEFAULT = "low"
 
 #: Which keys count as "the upstream has been told not to think". Two functions
 #: must agree on exactly this set, so it is named once: reasoning_request_body()
@@ -74,10 +75,10 @@ def _detached_body(body):
     itself ever reads or writes. Everything else is passed to ``json.dumps`` and
     never touched, so copying it would be ceremony.
     """
-    tpl = body.get('chat_template_kwargs')
+    tpl = body.get("chat_template_kwargs")
     if isinstance(tpl, dict):
         body = dict(body)
-        body['chat_template_kwargs'] = dict(tpl)
+        body["chat_template_kwargs"] = dict(tpl)
     return body
 
 
@@ -119,36 +120,37 @@ def reasoning_request_body(extra_body, effort):
     # a strict router is a 400, and a 400 on the answer path is a worse failure
     # than not thinking. Every production caller validates first; this is the
     # belt to that brace, and it is the direction that fails safely.
-    if effort not in THINKING_EFFORTS or effort == 'unset':
+    if effort not in THINKING_EFFORTS or effort == "unset":
         return _detached_body(extra_body)
 
-    if effort == 'none':
+    if effort == "none":
         # Copy first, then apply suppression without disturbing unrelated keys.
         body = dict(extra_body)
         for key in REASONING_SUPPRESSION_KEYS:
-            body[key] = 'none'
-        tpl = body.get('chat_template_kwargs')
+            body[key] = "none"
+        tpl = body.get("chat_template_kwargs")
         if isinstance(tpl, dict):
             merged = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
-            merged['enable_thinking'] = False
-            body['chat_template_kwargs'] = merged
+            merged["enable_thinking"] = False
+            body["chat_template_kwargs"] = merged
         else:
             # A non-dict value here is operator-supplied and none of our business.
             if not isinstance(tpl, str):
-                body['chat_template_kwargs'] = {'enable_thinking': False}
+                body["chat_template_kwargs"] = {"enable_thinking": False}
         return body
 
     # An explicit effort: clear any suppression the operator left in place, or
     # the request would ask for thinking and forbid it in the same breath.
     body = {k: v for k, v in extra_body.items() if k not in REASONING_SUPPRESSION_KEYS}
-    body['reasoning_effort'] = effort
-    tpl = body.get('chat_template_kwargs')
+    body["reasoning_effort"] = effort
+    tpl = body.get("chat_template_kwargs")
     merged = {}
     if isinstance(tpl, dict):
         merged = {k: v for k, v in tpl.items() if k not in REASONING_SUPPRESSION_NESTED}
-    merged['enable_thinking'] = True
-    body['chat_template_kwargs'] = merged
+    merged["enable_thinking"] = True
+    body["chat_template_kwargs"] = merged
     return body
+
 
 # Per-visitor thinking control (2026-10-04; effort model 2026-10-05).
 #
@@ -167,7 +169,7 @@ def reasoning_request_body(extra_body, effort):
 # here, so a deployment that never exposes the control still gets a working,
 # self-consistent thinking model.
 
-THINKING_COOKIE = 'sxng_ai_thinking'
+THINKING_COOKIE = "sxng_ai_thinking"
 
 # The markers the provider generator wraps upstream reasoning in, and the ones
 # the cache scrubber removes.  ONE definition, shared by both sides, and it has to
@@ -184,7 +186,7 @@ THINKING_COOKIE = 'sxng_ai_thinking'
 REASONING_OPEN_TOKEN = "<" + "think" + ">"
 REASONING_CLOSE_TOKEN = "<" + "/think" + ">"
 _REASONING_SPAN_RE = re.compile(
-    re.escape(REASONING_OPEN_TOKEN) + r'.*?' + re.escape(REASONING_CLOSE_TOKEN),
+    re.escape(REASONING_OPEN_TOKEN) + r".*?" + re.escape(REASONING_CLOSE_TOKEN),
     re.DOTALL,
 )
 
@@ -227,14 +229,14 @@ def strip_reasoning_spans(text):
     answers are unaffected.
     """
     if not text:
-        return ''
+        return ""
     if REASONING_OPEN_TOKEN not in text and REASONING_CLOSE_TOKEN not in text:
         return text
-    out = _REASONING_SPAN_RE.sub('', text)
+    out = _REASONING_SPAN_RE.sub("", text)
     open_at = out.find(REASONING_OPEN_TOKEN)
     if open_at != -1:
         out = out[:open_at]
-    return out.replace(REASONING_CLOSE_TOKEN, '')
+    return out.replace(REASONING_CLOSE_TOKEN, "")
 
 
 def resolve_thinking_effort(cookie_value, default):
@@ -257,7 +259,7 @@ def resolve_thinking_effort(cookie_value, default):
     """
     if cookie_value is not None:
         value = str(cookie_value).strip().lower()
-        if value in THINKING_EFFORTS and value != 'unset':
+        if value in THINKING_EFFORTS and value != "unset":
             return value
     return default if default in THINKING_EFFORTS else THINKING_EFFORT_DEFAULT
 
@@ -275,4 +277,4 @@ def thinking_display_effort(cookie_value):
         value = str(cookie_value).strip().lower()
         if value in THINKING_EFFORTS:
             return value
-    return 'unset'
+    return "unset"

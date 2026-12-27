@@ -4,6 +4,7 @@ SearXNG's ``searx.network`` is used only to read the configured TLS
 verification flag; the request itself goes through ``http.client`` so the
 streaming route can read the upstream body incrementally.
 """
+
 import http.client
 import json
 import ssl
@@ -23,27 +24,34 @@ from .constants import PLUGIN_NAME, STREAM_TIMEOUT_SEC
 # failure (logged, returns None), not a silent truncation.
 MAX_NONSTREAM_RESPONSE_BYTES = 64 * 1024 * 1024
 
-def _get_streaming_connection(url: str):
+
+def _get_streaming_connection(url: str) -> tuple[http.client.HTTPConnection, str]:
     parsed = urlparse(url)
     host = parsed.hostname
-    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-    path = parsed.path + ('?' + parsed.query if parsed.query else '')
-    
+    if not host:
+        raise ValueError(f"URL has no host: {url!r}")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = parsed.path + ("?" + parsed.query if parsed.query else "")
+
     verify_ssl = True
     if get_network is not None:
         try:
             net = get_network()
-            verify_ssl = getattr(net, 'verify', True)
-        except Exception:
-            pass
-    
-    if parsed.scheme == 'https':
-        ctx = ssl.create_default_context() if verify_ssl else ssl._create_unverified_context()
+            verify_ssl = getattr(net, "verify", True)
+        except Exception as exc:  # noqa: BLE001 - optional TLS probe must not block requests
+            logger.debug(f"{PLUGIN_NAME}: could not read network TLS setting: {exc}")
+
+    conn: http.client.HTTPConnection
+    if parsed.scheme == "https":
+        ctx = (
+            ssl.create_default_context() if verify_ssl else ssl._create_unverified_context()  # noqa: S323 - honors SearXNG's network.verify=false
+        )
         conn = http.client.HTTPSConnection(host, port, timeout=STREAM_TIMEOUT_SEC, context=ctx)
     else:
         conn = http.client.HTTPConnection(host, port, timeout=STREAM_TIMEOUT_SEC)
-    
+
     return conn, path
+
 
 def _post_chat_completion(plugin, body, timeout_sec):
     """One non-streaming chat completion, parsed, or None.
@@ -64,16 +72,17 @@ def _post_chat_completion(plugin, body, timeout_sec):
             "HTTP-Referer": "https://github.com/searxng/searxng",
             "X-Title": "SearXNG",
         }
-        if plugin.provider == 'azure':
-            headers['api-key'] = plugin.api_key
+        if plugin.provider == "azure":
+            headers["api-key"] = plugin.api_key
         else:
-            headers['Authorization'] = f"Bearer {plugin.api_key}"
-        conn.request("POST", path, body=json.dumps(body).encode('utf-8'), headers=headers)
+            headers["Authorization"] = f"Bearer {plugin.api_key}"
+        conn.request("POST", path, body=json.dumps(body).encode("utf-8"), headers=headers)
         res = conn.getresponse()
         if res.status != 200:
             head = res.read(2048)
-            logger.debug(f"{PLUGIN_NAME}: tool probe upstream {res.status}: "
-                         f"{head[:200].decode('utf-8', errors='replace')}")
+            logger.debug(
+                f"{PLUGIN_NAME}: tool probe upstream {res.status}: {head[:200].decode('utf-8', errors='replace')}"
+            )
             return None
         # Read the whole body. A single bounded read (the previous
         # res.read(262144)) cut valid responses larger than the cap mid-JSON,
@@ -89,11 +98,12 @@ def _post_chat_completion(plugin, body, timeout_sec):
             chunks.append(chunk)
             size += len(chunk)
             if size > MAX_NONSTREAM_RESPONSE_BYTES:
-                logger.warning(f"{PLUGIN_NAME}: upstream response exceeds "
-                               f"{MAX_NONSTREAM_RESPONSE_BYTES} bytes; discarding it.")
+                logger.warning(
+                    f"{PLUGIN_NAME}: upstream response exceeds {MAX_NONSTREAM_RESPONSE_BYTES} bytes; discarding it."
+                )
                 return None
         raw = b"".join(chunks)
-        return json.loads(raw.decode('utf-8', errors='replace'))
+        return json.loads(raw.decode("utf-8", errors="replace"))
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"{PLUGIN_NAME}: tool probe transport error: {exc}")
         return None
@@ -101,5 +111,5 @@ def _post_chat_completion(plugin, body, timeout_sec):
         if conn:
             try:
                 conn.close()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 - cleanup must not mask the result
+                logger.debug(f"{PLUGIN_NAME}: error closing probe connection: {exc}")

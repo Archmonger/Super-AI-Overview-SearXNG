@@ -1,13 +1,17 @@
 """The thinking-effort control injected into SearXNG's /preferences page."""
+
+import typing
+
 from flask import request
 
 from .constants import PLUGIN_NAME
 from .reasoning import THINKING_COOKIE, THINKING_EFFORTS, thinking_display_effort
 
+
 class PreferencesMixin:
     """Adds one select row beneath the plugin's own preference fieldset."""
 
-
+    log: typing.Any
 
     # ---- preferences-page control ------------------------------------------
     #
@@ -30,18 +34,18 @@ class PreferencesMixin:
 
     #: Unique to the plugin row SearXNG builds from PluginInfo.
     _PREF_ANCHOR = b'id="plugin_labelledbysuper_ai_overview"'
-    _PREF_ROW_END = b'</fieldset>'
+    _PREF_ROW_END = b"</fieldset>"
 
     #: Display names for the dropdown, keyed by the values the server accepts.
     #: The option LIST is generated from THINKING_EFFORTS, so this dict can only
     #: ever change the wording: a missing label falls back to the raw value rather
     #: than silently dropping a choice the server supports.
-    _THINKING_EFFORT_LABELS = {
-        'none': 'Off',
-        'unset': 'Server default',
-        'low': 'Low',
-        'medium': 'Medium',
-        'high': 'High',
+    _THINKING_EFFORT_LABELS: typing.ClassVar[dict[str, str]] = {
+        "none": "Off",
+        "unset": "Server default",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
     }
 
     #: One %s per interpolation, and every interpolated value is a module
@@ -57,17 +61,17 @@ class PreferencesMixin:
         ' aria-describedby="desc_sxng_ai_thinking">%s</select></div>'
         '<div class="description" id="desc_sxng_ai_thinking">'
         "How much the model may reason before answering. When it does, the answer"
-        ' shows a collapsible thought disclosure. The chain of thought stays out'
-        ' of stored answers, so it cannot be replayed to someone who did not ask'
-        ' for one; the answer text itself is shared, so a question somebody has'
-        ' already asked comes back quickly at any setting here.</div></fieldset>'
-        '<script>(function(){'
+        " shows a collapsible thought disclosure. The chain of thought stays out"
+        " of stored answers, so it cannot be replayed to someone who did not ask"
+        " for one; the answer text itself is shared, so a question somebody has"
+        " already asked comes back quickly at any setting here.</div></fieldset>"
+        "<script>(function(){"
         'var s=document.getElementById("sxng-super-ai-overview-thinking");'
-        'if(!s){return;}'
+        "if(!s){return;}"
         's.addEventListener("change",function(){'
         'document.cookie="%s="+encodeURIComponent(s.value)+";path=/;max-age=31536000;SameSite=Lax";'
-        '});'
-        '})();</script>'
+        "});"
+        "})();</script>"
     )
 
     def _thinking_options_html(self, effort):
@@ -82,9 +86,9 @@ class PreferencesMixin:
             label = self._THINKING_EFFORT_LABELS.get(value, value)
             # `selected` is the literal attribute or the empty string; both sides
             # of the comparison come from module constants.
-            chosen = ' selected="selected"' if value == effort else ''
-            out.append('<option value="%s"%s>%s</option>' % (value, chosen, label))
-        return ''.join(out)
+            chosen = ' selected="selected"' if value == effort else ""
+            out.append(f'<option value="{value}"{chosen}>{label}</option>')
+        return "".join(out)
 
     def _thinking_preference_html(self, effort):
         """Build the dropdown row. ``effort`` is a value from THINKING_EFFORTS,
@@ -102,11 +106,11 @@ class PreferencesMixin:
         then a status/mimetype test, then the body search.
         """
         try:
-            if request.path != '/preferences':
+            if request.path != "/preferences":
                 return response
             if response.status_code != 200 or response.is_streamed:
                 return response
-            if not response.mimetype.startswith('text/html'):
+            if not response.mimetype.startswith("text/html"):
                 return response
             body = response.get_data()
             anchor_at = body.find(self._PREF_ANCHOR)
@@ -123,9 +127,8 @@ class PreferencesMixin:
             # absence to the deployment default. Reading the cookie straight back
             # would let a stale value from an older build render a control with
             # nothing selected.
-            effort = thinking_display_effort(
-                request.cookies.get(THINKING_COOKIE))
-            row = self._thinking_preference_html(effort).encode('utf-8')
+            effort = thinking_display_effort(request.cookies.get(THINKING_COOKIE))
+            row = self._thinking_preference_html(effort).encode("utf-8")
 
             # Already injected (e.g. an error page re-entering the hook): leave
             # it alone rather than stacking a second control.
@@ -133,10 +136,10 @@ class PreferencesMixin:
                 return response
 
             # Content-Encoding would make the decoded body wrong to replace.
-            response.headers.pop('Content-Length', None)
-            for header in ('Content-Encoding', 'ETag', 'Last-Modified'):
+            response.headers.pop("Content-Length", None)
+            for header in ("Content-Encoding", "ETag", "Last-Modified"):
                 response.headers.pop(header, None)
             response.set_data(body[:insert_at] + row + body[insert_at:])
         except Exception as exc:  # noqa: BLE001 - never break the settings page
-            self.log.debug('%s: could not add the thinking control: %s', PLUGIN_NAME, exc)
+            self.log.debug("%s: could not add the thinking control: %s", PLUGIN_NAME, exc)
         return response

@@ -557,13 +557,6 @@ console.log('\n=== 7. CSS CONTRACT ===');
        be pointed at this suite too. Hardcoding the path would have the CSS checks
        read the good file while the browser read the mutated one. */
     const src = SRC
-        /* Two brace regimes coexist: INTERACTIVE_CSS is a plain string with SINGLE
-           braces, while the sheet inside the html_payload f-string DOUBLES them.
-           Normalising first lets one parser see both -- and it must run before the
-           block regex, or every rule from the single-brace half (the composer)
-           matches nothing while the doubled half (the pill) parses fine, which is
-           exactly the shape of failure that reads as a CSS regression. */
-        .replace(/\{\{/g, '{').replace(/\}\}/g, '}')
         // Comments must go before parsing. The block regex below captures "the
         // selector" as whatever sits between the previous closing brace and the
         // next opening one, and every rule here is preceded by an explanatory

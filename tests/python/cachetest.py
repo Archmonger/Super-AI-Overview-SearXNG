@@ -10,6 +10,7 @@ and thread safety.
 ``import-root`` defaults to the repository root; pass another checkout's root to
 test a candidate package.
 """
+
 import os
 import sqlite3
 import sys
@@ -20,16 +21,20 @@ import time
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else REPO_ROOT)
 
-from super_ai_overview.cache import AnswerCache, cache_key, is_storable
+from super_ai_overview.cache import AnswerCache, cache_key
 
 ok = 0
 fails = []
+
+
 def check(label, cond, extra=""):
     global ok
-    if cond: ok += 1
+    if cond:
+        ok += 1
     else:
         fails.append(label + (" :: " + str(extra) if extra else ""))
         print("  FAIL:", label, extra)
+
 
 tmp = tempfile.mkdtemp(prefix="aicache-")
 db = os.path.join(tmp, "answers.sqlite3")
@@ -63,8 +68,11 @@ check("other lang misses", c.get("quantum tunnelling", "de") is None)
 _hits_before = c.stats()["hits"]
 _hit_entry = c.get("quantum tunnelling", "all")
 _hits_after = c.stats()["hits"]
-check("hits counted", _hit_entry is not None and _hits_after == _hits_before + 1,
-      {"before": _hits_before, "after": _hits_after, "hit": _hit_entry is not None})
+check(
+    "hits counted",
+    _hit_entry is not None and _hits_after == _hits_before + 1,
+    {"before": _hits_before, "after": _hits_after, "hit": _hit_entry is not None},
+)
 
 st = c.stats()
 check("stats rows", st["rows"] == 1, st)
@@ -89,23 +97,34 @@ check("refused keys really absent", c.get("q2", "all") is None and c.get("q3", "
 # and the scrubber leaves that padding, so an untrimmed thinking row would differ
 # from a plain one by leading blank lines. Trimming happens after the gates, so
 # "refuse whitespace" above still has to refuse.
-check("padded answer stores trimmed",
-      c.put("pad q", "all", "\n\n\n  real answer  \n\n") is True
-      and c.get("pad q", "all")["answer"] == "real answer",
-      repr(c.get("pad q", "all")["answer"]))
-check("whitespace-only is still refused, not stored as empty",
-      c.put("pad empty", "all", "\n\t \n") is False and c.get("pad empty", "all") is None)
-check("internal blank lines survive, only the edges are trimmed",
-      c.put("pad mid", "all", "  first\n\nsecond  ") is True
-      and c.get("pad mid", "all")["answer"] == "first\n\nsecond",
-      repr(c.get("pad mid", "all")["answer"]))
+check(
+    "padded answer stores trimmed",
+    c.put("pad q", "all", "\n\n\n  real answer  \n\n") is True and c.get("pad q", "all")["answer"] == "real answer",
+    repr(c.get("pad q", "all")["answer"]),
+)
+check(
+    "whitespace-only is still refused, not stored as empty",
+    c.put("pad empty", "all", "\n\t \n") is False and c.get("pad empty", "all") is None,
+)
+check(
+    "internal blank lines survive, only the edges are trimmed",
+    c.put("pad mid", "all", "  first\n\nsecond  ") is True and c.get("pad mid", "all")["answer"] == "first\n\nsecond",
+    repr(c.get("pad mid", "all")["answer"]),
+)
 
 # --- overwrite (regeneration) ----------------------------------------
 c.put("regen q", "all", "FIRST answer")
 c.put("regen q", "all", "SECOND answer after regenerate")
-check("regenerate overwrites", c.get("regen q", "all")["answer"] == "SECOND answer after regenerate",
-      c.get("regen q", "all"))
-rows = sqlite3.connect(db).execute("SELECT COUNT(*) FROM super_ai_overview WHERE key=?", (cache_key("regen q", "all"),)).fetchone()[0]
+check(
+    "regenerate overwrites",
+    c.get("regen q", "all")["answer"] == "SECOND answer after regenerate",
+    c.get("regen q", "all"),
+)
+rows = (
+    sqlite3.connect(db)
+    .execute("SELECT COUNT(*) FROM super_ai_overview WHERE key=?", (cache_key("regen q", "all"),))
+    .fetchone()[0]
+)
 check("overwrite is one row not two", rows == 1, rows)
 
 # --- invalidate ------------------------------------------------------
@@ -116,17 +135,20 @@ check("invalidate missing = 0", c.invalidate("never stored", "all") == 0)
 # --- TTL expiry -------------------------------------------------------
 c.put("stale q", "all", "old answer")
 con = sqlite3.connect(db)
-stale_ts = time.time() - (4 * 86400)   # 4 days ago, past the 3-day TTL
+stale_ts = time.time() - (4 * 86400)  # 4 days ago, past the 3-day TTL
 con.execute("UPDATE super_ai_overview SET created_at=? WHERE key=?", (stale_ts, cache_key("stale q", "all")))
-con.commit(); con.close()
+con.commit()
+con.close()
 check("expired entry not served", c.get("stale q", "all") is None, "TTL read guard failed")
 fresh = c.put("fresh q", "all", "new answer")
 check("fresh still served", c.get("fresh q", "all")["answer"] == "new answer", fresh)
 # boundary: 2 days is inside the window
 con = sqlite3.connect(db)
-con.execute("UPDATE super_ai_overview SET created_at=? WHERE key=?",
-            (time.time() - 2 * 86400, cache_key("fresh q", "all")))
-con.commit(); con.close()
+con.execute(
+    "UPDATE super_ai_overview SET created_at=? WHERE key=?", (time.time() - 2 * 86400, cache_key("fresh q", "all"))
+)
+con.commit()
+con.close()
 check("2 days is inside TTL", c.get("fresh q", "all") is not None)
 
 # --- capacity eviction -----------------------------------------------
@@ -145,16 +167,22 @@ check("oldest evicted by cap", oldest is None)
 # neighbours and keep it alive while they get pushed out.
 check("capq 4 alive before touch", c2.get("capq 4", "all") is not None)
 time.sleep(0.01)
-c2.get("capq 4", "all")          # bumps accessed_at to now
+c2.get("capq 4", "all")  # bumps accessed_at to now
 time.sleep(0.01)
-c2.put("capq 9",  "all", "nine")
+c2.put("capq 9", "all", "nine")
 c2.put("capq 10", "all", "ten")
-check("touched oldest row survives", c2.get("capq 4", "all") is not None,
-      {i: (c2.get(f"capq {i}", "all") is not None) for i in range(11)})
-check("accessed_at actually bumped",
-      sqlite3.connect(db2).execute(
-          "SELECT accessed_at > created_at FROM super_ai_overview WHERE key=?",
-          (cache_key("capq 4", "all"),)).fetchone()[0] == 1)
+check(
+    "touched oldest row survives",
+    c2.get("capq 4", "all") is not None,
+    {i: (c2.get(f"capq {i}", "all") is not None) for i in range(11)},
+)
+check(
+    "accessed_at actually bumped",
+    sqlite3.connect(db2)
+    .execute("SELECT accessed_at > created_at FROM super_ai_overview WHERE key=?", (cache_key("capq 4", "all"),))
+    .fetchone()[0]
+    == 1,
+)
 kept_after = [i for i in range(11) if c2.get(f"capq {i}", "all") is not None]
 check("cap still exactly 5", len(kept_after) == 5, kept_after)
 
@@ -173,44 +201,52 @@ try:
     check("unwritable get degrades to None", r1 is None, r1)
     r2 = c4.put("whatever", "all", "answer")
     check("unwritable put returns False, no raise", r2 is False, r2)
-except Exception as ex:
+except Exception as ex:  # noqa: BLE001 - failures are assertions, not exceptions
     check("unwritable storage must not raise", False, repr(ex))
 
 # unreadable file
 locked = os.path.join(tmp, "locked.sqlite3")
-open(locked, "w").write("this is not a database")
+with open(locked, "w", encoding="utf-8") as handle:
+    handle.write("this is not a database")
 c5 = AnswerCache(locked, ttl_sec=3600, max_rows=10, enabled=True)
 try:
     check("corrupt db get -> None", c5.get("z", "all") is None)
     check("corrupt db put -> False", c5.put("z", "all", "answer") is False)
-except Exception as ex:
+except Exception as ex:  # noqa: BLE001 - failures are assertions, not exceptions
     check("corrupt db must not raise", False, repr(ex))
 
 # --- thread safety ----------------------------------------------------
 db6 = os.path.join(tmp, "threads.sqlite3")
 c6 = AnswerCache(db6, ttl_sec=3600, max_rows=500, enabled=True)
 errs = []
+
+
 def worker(tid):
     try:
         for i in range(40):
             q = f"t{tid % 5} shared q {i % 12}"
             c6.put(q, "all", f"a{tid}-{i}")
             c6.get(q, "all")
-    except Exception as ex:
+    except Exception as ex:  # noqa: BLE001 - failures are assertions, not exceptions
         errs.append(repr(ex))
+
+
 ts = [threading.Thread(target=worker, args=(t,)) for t in range(8)]
-[t.start() for t in ts]; [t.join() for t in ts]
+[t.start() for t in ts]
+[t.join() for t in ts]
 check("no thread errors", not errs, errs[:3])
 n6 = sqlite3.connect(db6).execute("SELECT COUNT(*) FROM super_ai_overview").fetchone()[0]
 # 5 query-groups x 12 distinct queries = 60 distinct keys; the point of the
 # check is that concurrent writers neither crash nor lose/duplicate rows.
 check("threaded writes all landed", n6 == 60, n6)
-dupes = sqlite3.connect(db6).execute(
-    "SELECT key, COUNT(*) c FROM super_ai_overview GROUP BY key HAVING c > 1").fetchall()
+dupes = (
+    sqlite3.connect(db6).execute("SELECT key, COUNT(*) c FROM super_ai_overview GROUP BY key HAVING c > 1").fetchall()
+)
 check("no duplicate rows under contention", dupes == [], dupes[:3])
 check("threaded read still sane", c6.get("t0 shared q 0", "all") is not None)
 
 print(f"\nPASS {ok}  FAIL {len(fails)}")
 if fails:
-    for f in fails: print("  -", f)
+    for f in fails:
+        print("  -", f)
     sys.exit(1)
