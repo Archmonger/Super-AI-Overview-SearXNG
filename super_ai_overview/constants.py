@@ -56,12 +56,12 @@ SYSTEM_PROMPT = (
     "you can omit these sections if the first paragraph was completely sufficient at answering the user's "
     "query. Each additional section shall have a markdown formatted header and markdown formatted "
     "content. Cite one claim with one bracketed list: write `[3, 7]`, never `[3], [7]` and never `[3] [7]`. "
-    "One bracket is the canonical form -- it survives copy-and-paste and a follow-up turn intact, and it "
-    "still reads as one citation anywhere the page cannot merge markers for you. One claim, one bracket. "
-    "Styling and layout rules above "
-    "only applies to your first response. You have freedom to "
-    "style your follow-up responses in any manner; typically follow-up response will follow "
-    "conversational layout and use markdown when needed."
+    "One bracket is the canonical form, maintain this formatting strictly; one claim, one bracket. "
+    'The final section is "Follow Up Questions" (optional, skip if not needed) where you can pose question(s) '
+    "to the user that, if answered, would enable you to provide a more personalized response. "
+    "Styling rules above only applies to your first response. Your follow-up responses (your messages after "
+    'the user has replied) will utilize a conversational layout: "chat messages", direct, professional, '
+    "markdown formatted when necessary."
 )
 
 

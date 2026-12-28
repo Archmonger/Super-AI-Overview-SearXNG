@@ -568,23 +568,14 @@ try:
     ck("the system message carries the embedded prompt", isinstance(prompt, str) and prompt[:60] in sysmsg, sysmsg[:90])
     ck("and still gains today's date", "Today is" in sysmsg, sysmsg[-80:])
 
-    # --------------------------- the prompt must not recommend section breaks
-    # The renderer still supports <hr> (answers cached while the prompt DID ask
-    # replay through it until their TTL expires), but the prompt must stop ASKING
-    # for one between the first and second section: an HR there costs a line of
-    # the collapsed clamp's budget for a divider the card already draws. Measured
-    # on the live instance: 3 of 5 fresh answers carried such a break while the
-    # ask was in place, 0 of 9 after it was removed.
-    #
-    # The obvious assertion -- "--" absent from the system message -- is wrong,
-    # because the pipe-table clause legitimately ships "|---| separator row".
-    # So ban the PROSE that recommends a thematic break, and separately pin that
-    # the table clause survived: that is what makes the ban non-vacuous in both
-    # directions. A guard that only checks for absence also passes when someone
-    # deletes the whole format line.
+    # --------------------------- required layout and citation rules
+    # The prompt must not recommend a markdown horizontal rule between sections:
+    # the card already draws its own divider, and an <hr> costs a line of the
+    # collapsed clamp's budget. Pin both that absence and the user-visible rules
+    # the prompt does ask for, so deleting the prompt cannot pass vacuously.
     def _hr_reco(s):
         """Recommendation-shaped mentions of a thematic break, as opposed to the
-        table delimiter. Returns the offending snippet, or '' when clean."""
+        markdown table delimiter. Returns the offending snippet, or '' when clean."""
         if not isinstance(s, str):
             return "not a string"
         for rx in (
@@ -599,18 +590,24 @@ try:
 
     ck("SYSTEM_PROMPT no longer recommends a markdown horizontal rule", _hr_reco(prompt) == "", _hr_reco(prompt))
     ck("the assembled system message carries no such recommendation either", _hr_reco(sysmsg) == "", _hr_reco(sysmsg))
-    # Positive control for the two absences above: the pipe-table clause is the
-    # one place a dash run legitimately remains. Without it, deleting the format
-    # line outright would satisfy both bans and still report success.
     ck(
-        "while the pipe-table delimiter clause is still asked for",
-        "|---|" in sysmsg and "separator row" in sysmsg,
-        (re.search(r"pipe tables[^,]*", sysmsg) or ["<absent>"])[0],
+        "the first summary stays headerless while additional sections keep headers",
+        "First section: A SHORT, highly dense summary with **no markdown section header**." in sysmsg
+        and "Each additional section shall have a markdown formatted header and markdown formatted content." in sysmsg,
+        sysmsg[:260],
     )
     ck(
-        "and the format line still asks for the rest of the subset",
-        all(t in sysmsg for t in ("## headings", "quote blocks", "pipe tables", "numbered lists", "No raw HTML")),
-        (re.search(r"Format: markdown subset[^\n]*", sysmsg) or ["<absent>"])[0][:200],
+        "the one-bracket citation form is still prescribed",
+        "write `[3, 7]`, never `[3], [7]` and never `[3] [7]`." in sysmsg
+        and "One bracket is the canonical form, maintain this formatting strictly; one claim, one bracket." in sysmsg,
+        (re.search(r"Cite one claim[^.]*\.", sysmsg) or ["<absent>"])[0][:320],
+    )
+    ck(
+        "follow-up turns are explicitly conversational while the first response keeps the layout",
+        'The final section is "Follow Up Questions"' in sysmsg
+        and "conversational layout" in sysmsg
+        and "Styling rules above only applies to your first response." in sysmsg,
+        sysmsg[-320:],
     )
 
     # =========================================== 3. the control reaches the body
